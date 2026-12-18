@@ -1,0 +1,9 @@
+$(if http-status == 302)Hotspot redirect$(endif)
+$(if http-header == "Location")$(link-redirect)$(endif)
+<!doctype html>
+<html>
+<head>
+  <meta http-equiv="refresh" content="0; url=$(link-redirect)" />
+</head>
+<body></body>
+</html>

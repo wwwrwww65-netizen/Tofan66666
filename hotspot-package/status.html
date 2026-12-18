@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="refresh" content="30" />
+  <title>حالة الاتصال — شبكة طوفان الأقصى</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, sans-serif; }
+    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #0f172a; color: #f8fafc; padding: 16px; }
+    .card { width: 100%; max-width: 440px; background: #1e293b; border: 1px solid #334155; border-radius: 18px; padding: 24px; }
+    .row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #334155; font-size: 13px; }
+    .btn { display: block; width: 100%; padding: 11px; border: 0; border-radius: 10px; font-weight: 700; cursor: pointer; background: #dc2626; color: #fff; margin-top: 16px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1 style="margin:0 0 12px;font-size:19px;">متصل الآن — شبكة طوفان الأقصى</h1>
+    <div class="row"><span>اسم المستخدم</span><strong dir="ltr">$(username)</strong></div>
+    <div class="row"><span>عنوان IP</span><strong dir="ltr">$(ip)</strong></div>
+    <div class="row"><span>وقت الاتصال</span><strong dir="ltr">$(uptime)</strong></div>
+    <div class="row"><span>الوقت المتبقي</span><strong dir="ltr">$(session-time-left)</strong></div>
+    <div class="row"><span>التحميل / الرفع</span><strong dir="ltr">$(bytes-out-nice) / $(bytes-in-nice)</strong></div>
+    <form action="$(link-logout)" method="post">
+      <button type="submit" class="btn">تسجيل الخروج</button>
+    </form>
+  </div>
+</body>
+</html>

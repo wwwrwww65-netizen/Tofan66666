@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>شبكة طوفان الأقصى — تسجيل الدخول</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #0f172a; color: #f8fafc; padding: 16px; }
+    .card { width: 100%; max-width: 440px; background: #1e293b; border: 1px solid #334155; border-radius: 18px; padding: 24px; }
+    h1 { margin: 0 0 6px; font-size: 20px; }
+    p { margin: 0 0 18px; font-size: 13px; color: #94a3b8; }
+    label { display: block; font-size: 12px; margin-bottom: 6px; color: #cbd5e1; }
+    input { width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid #475569; background: #0f172a; color: #fff; margin-bottom: 12px; font-size: 14px; }
+    .btn { display: block; width: 100%; padding: 11px; border: 0; border-radius: 10px; font-weight: 700; cursor: pointer; text-align: center; text-decoration: none; font-size: 14px; margin-top: 8px; }
+    .btn-primary { background: #1d4ed8; color: #fff; }
+    .btn-secondary { background: #0f172a; color: #e2e8f0; border: 1px solid #334155; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
+    .err { background: #450a0a; border: 1px solid #991b1b; color: #fecaca; padding: 10px; border-radius: 10px; font-size: 12px; margin-bottom: 12px; }
+    .meta { margin-top: 14px; font-size: 11px; color: #94a3b8; display: flex; justify-content: space-between; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>شبكة طوفان الأقصى</h1>
+    <p>بوابة الإنترنت اللاسلكي وشراء الكروت وإدارة الحسابات</p>
+
+    $(if error)
+      <div class="err">$(error)</div>
+    $(endif)
+
+    <form name="login" action="$(link-login-only)" method="post">
+      <input type="hidden" name="dst" value="$(link-orig)" />
+      <input type="hidden" name="popup" value="true" />
+      <label>اسم المستخدم (رقم الكرت)</label>
+      <input name="username" type="text" value="$(username)" placeholder="أدخل رقم الكرت" required dir="ltr" />
+      <label>كلمة المرور</label>
+      <input name="password" type="password" placeholder="أدخل كلمة المرور" dir="ltr" />
+      <button type="submit" class="btn btn-primary">دخول الإنترنت</button>
+    </form>
+
+    <div class="grid">
+      <a href="/register" class="btn btn-secondary">تسجيل حساب جديد</a>
+      <a href="/" class="btn btn-secondary">دخول الموزعين والعملاء</a>
+    </div>
+    <a href="/" class="btn btn-secondary">لوحة الإدارة</a>
+
+    <div class="meta">
+      <span>IP: $(ip)</span>
+      <span>MAC: $(mac)</span>
+    </div>
+  </div>
+</body>
+</html>

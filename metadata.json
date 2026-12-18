@@ -1,0 +1,8 @@
+{
+  "name": "محاكي صفحة هوتسبوت طوفان نت",
+  "description": "محاكي متكامل لراوتر مايكروتك يعرض ويختبر ملفات صفحة الهوتسبوت Tofan-hash كاملة دون أي تعديل.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

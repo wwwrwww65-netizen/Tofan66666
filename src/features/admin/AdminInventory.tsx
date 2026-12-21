@@ -1,12 +1,11 @@
 import { useMemo, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { Eye, EyeOff, Search } from 'lucide-react';
-import { db } from '../../lib/db';
+import { useAdminVouchers } from '../../hooks/useFirestoreData';
 import { VOUCHER_CATEGORIES, type VoucherCategory, type VoucherStatus } from '../../types/models';
 import { formatDateTime, formatNumber, formatYER, getVoucherStatusLabel } from '../../utils/format';
 
 export default function AdminInventory() {
-  const vouchers = useLiveQuery(() => db.vouchers.toArray()) ?? [];
+  const { vouchers } = useAdminVouchers();
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState<'ALL' | VoucherCategory>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | VoucherStatus>('ALL');

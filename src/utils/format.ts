@@ -67,8 +67,6 @@ export function getUserStatusLabel(status: UserStatus): string {
       return 'مرفوض';
     case 'SUSPENDED':
       return 'موقوف';
-    case 'DELETED':
-      return 'معطّل';
   }
 }
 

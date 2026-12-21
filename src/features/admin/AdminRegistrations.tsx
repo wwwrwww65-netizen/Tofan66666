@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { Check, Eye, X } from 'lucide-react';
-import { db } from '../../lib/db';
+import { useAdminUsers, useSystemSettings } from '../../hooks/useFirestoreData';
 import { approveUserRegistration, rejectUserRegistration } from '../../services/domainService';
 import { useAppStore } from '../../store/useAppStore';
 import type { User } from '../../types/models';
@@ -9,8 +8,8 @@ import { formatDateTime, formatYER, getRoleLabel, getUserStatusLabel } from '../
 
 export default function AdminRegistrations() {
   const { currentUser, addToast } = useAppStore();
-  const users = useLiveQuery(() => db.users.orderBy('createdAt').reverse().toArray()) ?? [];
-  const settings = useLiveQuery(() => db.settings.get('default'));
+  const { users } = useAdminUsers();
+  const settings = useSystemSettings();
 
   const [roleFilter, setRoleFilter] = useState<'ALL' | 'DISTRIBUTOR' | 'CUSTOMER'>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'ACTIVE' | 'REJECTED'>('PENDING');
@@ -36,8 +35,8 @@ export default function AdminRegistrations() {
     setApproveTarget(u);
     const defaultLimit =
       u.role === 'DISTRIBUTOR'
-        ? (settings?.defaultDistributorCreditLimit ?? 20000)
-        : (settings?.defaultCustomerCreditLimit ?? 5000);
+        ? settings.defaultDistributorCreditLimit
+        : settings.defaultCustomerCreditLimit;
     setCreditInput(String(defaultLimit));
     setApproveNotes('');
   };
@@ -46,7 +45,16 @@ export default function AdminRegistrations() {
     if (!currentUser || !approveTarget || busy) return;
     setBusy(true);
     try {
-      await approveUserRegistration(currentUser, approveTarget.id, Number(creditInput) || 0, approveNotes);
+      const res = await approveUserRegistration({
+        admin: currentUser,
+        targetUserId: approveTarget.id,
+        creditLimit: Number(creditInput) || 0,
+        notes: approveNotes,
+      });
+      if (!res.ok) {
+        addToast({ type: 'error', title: res.error ?? 'تعذر اعتماد الحساب' });
+        return;
+      }
       addToast({
         type: 'success',
         title: `تم اعتماد حساب ${approveTarget.fullName}`,
@@ -64,7 +72,15 @@ export default function AdminRegistrations() {
     if (!currentUser || !rejectTarget || busy) return;
     setBusy(true);
     try {
-      await rejectUserRegistration(currentUser, rejectTarget.id, rejectReason);
+      const res = await rejectUserRegistration({
+        admin: currentUser,
+        targetUserId: rejectTarget.id,
+        reason: rejectReason,
+      });
+      if (!res.ok) {
+        addToast({ type: 'error', title: res.error ?? 'تعذر رفض الطلب' });
+        return;
+      }
       addToast({ type: 'info', title: `تم رفض طلب ${rejectTarget.fullName}` });
       setRejectTarget(null);
       setRejectReason('');
@@ -142,7 +158,6 @@ export default function AdminRegistrations() {
         </div>
       ) : (
         <>
-          {/* Mobile Request Cards (< md) */}
           <div className="md:hidden space-y-3">
             {filtered.map((u) => (
               <div
@@ -230,7 +245,6 @@ export default function AdminRegistrations() {
             ))}
           </div>
 
-          {/* Desktop Table (>= md) */}
           <div className="hidden md:block rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0F1624] overflow-x-auto">
             <table className="w-full text-right text-xs">
               <thead className="bg-slate-50/80 dark:bg-slate-800/50 border-b border-slate-200/80 dark:border-slate-800 text-slate-500 dark:text-slate-400">
@@ -238,7 +252,7 @@ export default function AdminRegistrations() {
                   <th className="py-3.5 px-4 font-bold">الاسم</th>
                   <th className="py-3.5 px-4 font-bold">الجوال</th>
                   <th className="py-3.5 px-4 font-bold">الحي</th>
-                  <th className="py-3.5 px-4 font-bold">اسم المستخدم</th>
+                  <th className="py-3.5 px-4 font-bold">البريد / المستخدم</th>
                   <th className="py-3.5 px-4 font-bold">النوع</th>
                   <th className="py-3.5 px-4 font-bold">التاريخ</th>
                   <th className="py-3.5 px-4 font-bold">الحالة</th>
@@ -254,7 +268,8 @@ export default function AdminRegistrations() {
                     </td>
                     <td className="py-3.5 px-4 text-slate-600 dark:text-slate-300">{u.neighborhood}</td>
                     <td className="py-3.5 px-4 font-mono" dir="ltr">
-                      {u.username}
+                      <div>{u.username}</div>
+                      <div className="text-[10px] text-slate-400">{u.email}</div>
                     </td>
                     <td className="py-3.5 px-4 font-semibold">{getRoleLabel(u.role)}</td>
                     <td className="py-3.5 px-4 tabular-nums text-slate-500 whitespace-nowrap">
@@ -316,7 +331,7 @@ export default function AdminRegistrations() {
         </>
       )}
 
-      {/* Approve Bottom Sheet / Modal */}
+      {/* Approve Modal */}
       {approveTarget && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/75 backdrop-blur-xs sm:p-4">
           <div className="w-full max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#0F1624] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-safe shadow-2xl space-y-4">
@@ -361,7 +376,7 @@ export default function AdminRegistrations() {
               <button
                 type="button"
                 disabled={busy}
-                onClick={handleApprove}
+                onClick={() => void handleApprove()}
                 className="min-h-[46px] text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
               >
                 {busy ? 'جاري الاعتماد...' : 'اعتماد الحساب'}
@@ -371,7 +386,7 @@ export default function AdminRegistrations() {
         </div>
       )}
 
-      {/* Reject Bottom Sheet / Modal */}
+      {/* Reject Modal */}
       {rejectTarget && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/75 backdrop-blur-xs sm:p-4">
           <div className="w-full max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#0F1624] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-safe shadow-2xl space-y-4">
@@ -400,7 +415,7 @@ export default function AdminRegistrations() {
               <button
                 type="button"
                 disabled={busy}
-                onClick={handleReject}
+                onClick={() => void handleReject()}
                 className="min-h-[46px] text-xs font-bold rounded-xl bg-red-600 hover:bg-red-500 text-white cursor-pointer"
               >
                 تأكيد الرفض
@@ -410,7 +425,7 @@ export default function AdminRegistrations() {
         </div>
       )}
 
-      {/* Details Bottom Sheet / Modal */}
+      {/* Details Modal */}
       {detailTarget && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/75 backdrop-blur-xs sm:p-4">
           <div className="w-full max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#0F1624] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-safe shadow-2xl space-y-4 text-xs">
@@ -428,8 +443,8 @@ export default function AdminRegistrations() {
               </button>
             </div>
             <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
-              <div className="py-2 flex justify-between"><span className="text-slate-500">رقم الطلب:</span><span className="font-mono">{detailTarget.id}</span></div>
               <div className="py-2 flex justify-between"><span className="text-slate-500">الاسم:</span><strong>{detailTarget.fullName}</strong></div>
+              <div className="py-2 flex justify-between"><span className="text-slate-500">البريد:</span><span className="font-mono" dir="ltr">{detailTarget.email}</span></div>
               <div className="py-2 flex justify-between"><span className="text-slate-500">الجوال:</span><span className="font-mono" dir="ltr">{detailTarget.phone}</span></div>
               <div className="py-2 flex justify-between"><span className="text-slate-500">الحي:</span><span>{detailTarget.neighborhood}</span></div>
               <div className="py-2 flex justify-between"><span className="text-slate-500">اسم المستخدم:</span><span className="font-mono" dir="ltr">{detailTarget.username}</span></div>

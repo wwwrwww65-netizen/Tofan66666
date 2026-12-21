@@ -1,17 +1,33 @@
-import React, { useMemo, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  CheckCircle2,
+  Check,
+  Copy,
+  Database,
   Download,
   FileSpreadsheet,
   Printer,
-  RotateCcw,
+  RefreshCw,
+  Router,
   Search,
+  Sparkles,
   Wallet,
 } from 'lucide-react';
-import { db, resetDemoDatabase } from '../../lib/db';
-import { recordPayment, updateSystemSettings } from '../../services/domainService';
-import { mockUserManager } from '../../services/mikrotik/adapters';
+import {
+  useAdminAuditLogs,
+  useAdminBatches,
+  useAdminTransactions,
+  useAdminUsers,
+  useAdminVouchers,
+  useNotifications,
+  useSystemSettings,
+} from '../../hooks/useFirestoreData';
+import { NETLIFY_APP_URL } from '../../lib/firebase';
+import {
+  recordPayment,
+  seedStarterCloudData,
+  syncStockSummaryCounts,
+  updateSystemSettings,
+} from '../../services/domainService';
 import { useAppStore } from '../../store/useAppStore';
 import { StatementTable, VoucherTicketModal } from '../../components/shared/SharedUI';
 import {
@@ -38,15 +54,14 @@ import {
  * 1. SALES VIEW
  * ========================================================================== */
 export function AdminSalesView() {
-  const transactions = useLiveQuery(() =>
-    db.transactions
-      .where('type')
-      .equals('SALE')
-      .toArray()
-      .then((rows) => rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt))),
-  ) ?? [];
-  const vouchers = useLiveQuery(() => db.vouchers.toArray()) ?? [];
-  const settings = useLiveQuery(() => db.settings.get('default'));
+  const { transactions: allTransactions } = useAdminTransactions();
+  const { vouchers } = useAdminVouchers();
+  const settings = useSystemSettings();
+
+  const transactions = useMemo(
+    () => allTransactions.filter((t) => t.type === 'SALE'),
+    [allTransactions],
+  );
 
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState<'ALL' | VoucherCategory>('ALL');
@@ -237,7 +252,7 @@ export function AdminSalesView() {
         <VoucherTicketModal
           voucher={selectedTicket.voucher}
           transaction={selectedTicket.tx}
-          networkName={settings?.networkName}
+          networkName={settings.networkName}
           onClose={() => setSelectedTicket(null)}
         />
       )}
@@ -250,8 +265,8 @@ export function AdminSalesView() {
  * ========================================================================== */
 export function AdminPaymentsDebtView({ initialMode }: { initialMode: 'payments' | 'debts' | 'statements' }) {
   const { currentUser, addToast } = useAppStore();
-  const users = useLiveQuery(() => db.users.toArray()) ?? [];
-  const transactions = useLiveQuery(() => db.transactions.orderBy('createdAt').reverse().toArray()) ?? [];
+  const { users } = useAdminUsers();
+  const { transactions } = useAdminTransactions();
 
   const nonAdminUsers = useMemo(
     () => users.filter((u) => u.role !== 'ADMIN' && u.status !== 'PENDING' && u.status !== 'REJECTED'),
@@ -284,13 +299,18 @@ export function AdminPaymentsDebtView({ initialMode }: { initialMode: 'payments'
     if (!currentUser || !selectedUserId || submitting) return;
     setSubmitting(true);
     try {
-      await recordPayment(currentUser, {
-        userId: selectedUserId,
+      const res = await recordPayment({
+        admin: currentUser,
+        targetUserId: selectedUserId,
         amount: Number(amount) || 0,
         method,
         receiptNumber: receipt,
         notes,
       });
+      if (!res.ok) {
+        addToast({ type: 'error', title: res.error || 'تعذر تسجيل الدفعة' });
+        return;
+      }
       addToast({ type: 'success', title: 'تم اعتماد دفعة السداد وتحديث المديونية' });
       setAmount('');
       setReceipt(generateId('RCP'));
@@ -327,7 +347,13 @@ export function AdminPaymentsDebtView({ initialMode }: { initialMode: 'payments'
           </select>
         </div>
 
-        {statementUser && <StatementTable user={statementUser} transactions={statementTxs} />}
+        {statementUser ? (
+          <StatementTable user={statementUser} transactions={statementTxs} />
+        ) : (
+          <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0F1624] p-8 text-center text-xs text-slate-400">
+            لا توجد حسابات معتمدة بعد لعرض كشف حسابها.
+          </div>
+        )}
       </div>
     );
   }
@@ -568,10 +594,10 @@ export function AdminPaymentsDebtView({ initialMode }: { initialMode: 'payments'
  * 3. REPORTS VIEW
  * ========================================================================== */
 export function AdminReportsView() {
-  const users = useLiveQuery(() => db.users.toArray()) ?? [];
-  const vouchers = useLiveQuery(() => db.vouchers.toArray()) ?? [];
-  const transactions = useLiveQuery(() => db.transactions.toArray()) ?? [];
-  const batches = useLiveQuery(() => db.voucherBatches.toArray()) ?? [];
+  const { users } = useAdminUsers();
+  const { vouchers } = useAdminVouchers();
+  const { transactions } = useAdminTransactions();
+  const batches = useAdminBatches();
 
   const [range, setRange] = useState<'today' | 'yesterday' | '7d' | '30d' | 'month' | 'all'>('30d');
 
@@ -640,7 +666,7 @@ export function AdminReportsView() {
             التقارير والإحصائيات المالية
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            تقارير دقيقة متوافقة مع جميع الحركات الفعلية
+            تقارير دقيقة متوافقة مع جميع الحركات السحابية الفعلية
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -754,8 +780,9 @@ export function AdminReportsView() {
  * 4. AUDIT LOG & NOTIFICATIONS VIEW
  * ========================================================================== */
 export function AdminAuditView({ mode }: { mode: 'audit' | 'notifications' }) {
-  const logs = useLiveQuery(() => db.auditLogs.orderBy('createdAt').reverse().toArray()) ?? [];
-  const notifications = useLiveQuery(() => db.notifications.orderBy('createdAt').reverse().toArray()) ?? [];
+  const { currentUser } = useAppStore();
+  const logs = useAdminAuditLogs();
+  const notifications = useNotifications(currentUser?.id, true);
 
   if (mode === 'notifications') {
     return (
@@ -764,15 +791,19 @@ export function AdminAuditView({ mode }: { mode: 'audit' | 'notifications' }) {
           مركز التنبيهات
         </h1>
         <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0F1624] divide-y divide-slate-100 dark:divide-slate-800/80">
-          {notifications.map((n) => (
-            <div key={n.id} className="p-4 flex flex-wrap items-start justify-between gap-2 text-xs">
-              <div className="space-y-1">
-                <div className="font-bold text-slate-900 dark:text-white">{n.title}</div>
-                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">{n.message}</p>
+          {notifications.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-400">لا توجد تنبيهات جديدة حالياً.</div>
+          ) : (
+            notifications.map((n) => (
+              <div key={n.id} className="p-4 flex flex-wrap items-start justify-between gap-2 text-xs">
+                <div className="space-y-1">
+                  <div className="font-bold text-slate-900 dark:text-white">{n.title}</div>
+                  <p className="text-slate-600 dark:text-slate-300 leading-relaxed">{n.message}</p>
+                </div>
+                <span className="text-[11px] text-slate-400 tabular-nums">{formatDateTime(n.createdAt)}</span>
               </div>
-              <span className="text-[11px] text-slate-400 tabular-nums">{formatDateTime(n.createdAt)}</span>
-            </div>
-          ))}
+            ))
+          )}
         </div>
       </div>
     );
@@ -785,7 +816,7 @@ export function AdminAuditView({ mode }: { mode: 'audit' | 'notifications' }) {
           سجل العمليات الحساسة
         </h1>
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-          سجل غير قابل للتعديل لجميع العمليات الإدارية والمالية
+          سجل غير قابل للتعديل محفوظ في السحابة لجميع العمليات الإدارية والمالية
         </p>
       </div>
 
@@ -835,25 +866,40 @@ export function AdminAuditView({ mode }: { mode: 'audit' | 'notifications' }) {
 }
 
 /* ============================================================================
- * 5. SETTINGS & RESET DEMO VIEW
+ * 5. SETTINGS, MIKROTIK WALLED GARDEN & CLOUD MAINTENANCE VIEW
  * ========================================================================== */
-export function AdminSettingsView({ onReset }: { onReset: () => void }) {
+const WALLED_GARDEN_SCRIPT = `/ip hotspot walled-garden
+add dst-host=tofan-wifi.netlify.app action=allow comment="Tufan Netlify Portal"
+add dst-host=*.netlify.app action=allow comment="Netlify CDN"
+add dst-host=eloquent-thought-k6shk.firebaseapp.com action=allow comment="Firebase Auth Domain"
+add dst-host=*.googleapis.com action=allow comment="Firebase Firestore & Auth APIs"
+add dst-host=*.gstatic.com action=allow comment="Google Auth Static Assets"
+add dst-host=*.firebaseio.com action=allow comment="Firebase Realtime"
+add dst-host=accounts.google.com action=allow comment="Google Sign-In"
+add dst-host=apis.google.com action=allow comment="Google Sign-In Helper"`;
+
+const MIKROTIK_BUTTON_HTML = `<a href="${NETLIFY_APP_URL}/portal" style="display:block;text-align:center;background:#10b981;color:#fff;padding:12px;border-radius:10px;font-weight:bold;text-decoration:none;margin-top:10px;">
+  شراء كرت آلياً / الاشتراكات الآجلة
+</a>`;
+
+export function AdminSettingsView() {
   const { currentUser, addToast } = useAppStore();
-  const settings = useLiveQuery(() => db.settings.get('default'));
-  const [routerTestResult, setRouterTestResult] = useState<string | null>(null);
+  const settings = useSystemSettings();
   const [saving, setSaving] = useState(false);
+  const [seeding, setSeeding] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<'wg' | 'btn' | null>(null);
 
-  const [networkName, setNetworkName] = useState('');
-  const [supportPhone, setSupportPhone] = useState('');
-  const [distLimit, setDistLimit] = useState('20000');
-  const [custLimit, setCustLimit] = useState('5000');
-  const [enableDist, setEnableDist] = useState(true);
-  const [enableCust, setEnableCust] = useState(true);
-  const [enable80, setEnable80] = useState(true);
-  const [enableStock, setEnableStock] = useState(true);
-  const [loaded, setLoaded] = useState(false);
+  const [networkName, setNetworkName] = useState(settings.networkName);
+  const [supportPhone, setSupportPhone] = useState(settings.supportPhone);
+  const [distLimit, setDistLimit] = useState(String(settings.defaultDistributorCreditLimit));
+  const [custLimit, setCustLimit] = useState(String(settings.defaultCustomerCreditLimit));
+  const [enableDist, setEnableDist] = useState(settings.enableDistributorSales);
+  const [enableCust, setEnableCust] = useState(settings.enableCustomerSales);
+  const [enable80, setEnable80] = useState(settings.enable80Alert);
+  const [enableStock, setEnableStock] = useState(settings.enableStockAlerts);
 
-  if (settings && !loaded) {
+  useEffect(() => {
     setNetworkName(settings.networkName);
     setSupportPhone(settings.supportPhone);
     setDistLimit(String(settings.defaultDistributorCreditLimit));
@@ -862,52 +908,93 @@ export function AdminSettingsView({ onReset }: { onReset: () => void }) {
     setEnableCust(settings.enableCustomerSales);
     setEnable80(settings.enable80Alert);
     setEnableStock(settings.enableStockAlerts);
-    setLoaded(true);
-  }
+  }, [settings]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser) return;
     setSaving(true);
     try {
-      await updateSystemSettings(currentUser, {
-        networkName,
-        supportPhone,
-        defaultDistributorCreditLimit: Number(distLimit) || 20000,
-        defaultCustomerCreditLimit: Number(custLimit) || 5000,
-        enableDistributorSales: enableDist,
-        enableCustomerSales: enableCust,
-        enable80Alert: enable80,
-        enableStockAlerts: enableStock,
+      await updateSystemSettings({
+        admin: currentUser,
+        settings: {
+          ...settings,
+          networkName,
+          supportPhone,
+          defaultDistributorCreditLimit: Number(distLimit) || 20000,
+          defaultCustomerCreditLimit: Number(custLimit) || 5000,
+          enableDistributorSales: enableDist,
+          enableCustomerSales: enableCust,
+          enable80Alert: enable80,
+          enableStockAlerts: enableStock,
+        },
       });
-      addToast({ type: 'success', title: 'تم حفظ إعدادات الشبكة والنظام' });
+      addToast({ type: 'success', title: 'تم حفظ إعدادات الشبكة والنظام في السحابة' });
+    } catch {
+      addToast({ type: 'error', title: 'تعذر حفظ الإعدادات' });
     } finally {
       setSaving(false);
     }
   };
 
-  const handleTestMikrotik = async () => {
-    const info = await mockUserManager.getRouterInfo();
-    setRouterTestResult(`${info.identity} — RouterOS ${info.version} (Uptime: ${info.uptime})`);
+  const handleCopy = async (text: string, key: 'wg' | 'btn') => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      addToast({ type: 'success', title: 'تم النسخ إلى الحافظة' });
+      setTimeout(() => setCopiedKey(null), 2000);
+    } catch {
+      addToast({ type: 'error', title: 'تعذر النسخ التلقائي — يمكنك النسخ يدوياً' });
+    }
   };
 
-  const handleResetDemo = async () => {
-    await resetDemoDatabase();
-    addToast({ type: 'success', title: 'تمت إعادة تهيئة بيانات التجربة بنجاح' });
-    onReset();
+  const handleSeedStarter = async () => {
+    if (!currentUser || seeding) return;
+    setSeeding(true);
+    try {
+      const res = await seedStarterCloudData(currentUser);
+      addToast({
+        type: 'success',
+        title: `تمت إضافة ${res.count} كروت مبدئية (12 رقماً بدون كلمة مرور)`,
+        message: 'كما تمت تهيئة روابط باقات المايكروتك الخمس تلقائياً.',
+      });
+    } catch {
+      addToast({ type: 'error', title: 'تعذر إضافة الكروت المبدئية' });
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  const handleSyncCounts = async () => {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      const summary = await syncStockSummaryCounts();
+      const total = summary.c100 + summary.c200 + summary.c300 + summary.c500 + summary.c1000;
+      addToast({
+        type: 'success',
+        title: 'تمت مزامنة عداد المخزون السحابي',
+        message: `إجمالي الكروت المتاحة حالياً: ${formatNumber(total)} كرت.`,
+      });
+    } catch {
+      addToast({ type: 'error', title: 'تعذر مزامنة عداد المخزون' });
+    } finally {
+      setSyncing(false);
+    }
   };
 
   return (
     <div className="max-w-3xl space-y-6">
       <div>
         <h1 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">
-          إعدادات الشبكة والنظام
+          إعدادات الشبكة والربط السحابي
         </h1>
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-          إدارة سياسات البيع، التنبيهات، محاكي المايكروتك، وإعادة تهيئة البيانات
+          إدارة سياسات البيع الآلي، أوامر ربط المايكروتك مع Netlify و Firebase، وصيانة المخزون
         </p>
       </div>
 
+      {/* Network & Sales Policies */}
       <form onSubmit={handleSave} className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0F1624] p-4 sm:p-5 space-y-5 text-xs">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
@@ -971,57 +1058,106 @@ export function AdminSettingsView({ onReset }: { onReset: () => void }) {
         <button
           type="submit"
           disabled={saving}
-          className="w-full sm:w-auto min-h-[44px] px-6 text-xs font-bold rounded-xl bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+          className="w-full sm:w-auto min-h-[44px] px-6 text-xs font-bold rounded-xl bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50 cursor-pointer"
         >
           {saving ? 'جاري الحفظ...' : 'حفظ الإعدادات'}
         </button>
       </form>
 
-      {/* MikroTik Adapter Diagnostic */}
-      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0F1624] p-4 sm:p-5 space-y-3 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+      {/* MikroTik Walled Garden & Login Button Integration */}
+      <div className="rounded-2xl border border-blue-200/80 dark:border-blue-900/60 bg-white dark:bg-[#0F1624] p-4 sm:p-5 space-y-4 text-xs">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+            <Router className="w-5 h-5" />
+          </div>
+          <div className="space-y-1">
             <h2 className="font-display text-sm font-extrabold text-slate-900 dark:text-white">
-              طبقة الربط مع MikroTik (RB1100AHx4 · RouterOS v6)
+              ربط MikroTik Hotspot مع Netlify و Firebase
             </h2>
-            <p className="text-slate-500 dark:text-slate-400 mt-0.5">
-              يعمل حالياً بوضع المحاكاة المحلية — جاهز للربط المباشر مع السيرفر
+            <p className="text-slate-500 dark:text-slate-400 leading-relaxed">
+              لفتح بوابة الشراء قبل تسجيل الدخول بالإنترنت على سيرفر المايكروتك المحلي، انسخ أوامر{' '}
+              <strong className="font-mono text-slate-700 dark:text-slate-200">Walled Garden</strong>{' '}
+              والصقها في Terminal داخل WinBox، ثم أضف زر الانتقال في صفحة{' '}
+              <strong className="font-mono text-slate-700 dark:text-slate-200">login.html</strong>.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleTestMikrotik}
-            className="min-h-[40px] px-4 font-bold rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-          >
-            فحص المحاكي
-          </button>
         </div>
-        {routerTestResult && (
-          <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 flex items-center gap-2 font-mono">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span dir="ltr">{routerTestResult}</span>
+
+        {/* Walled Garden CLI */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-bold text-slate-700 dark:text-slate-200">
+              1) أوامر Walled Garden (RouterOS Terminal)
+            </span>
+            <button
+              type="button"
+              onClick={() => handleCopy(WALLED_GARDEN_SCRIPT, 'wg')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-blue-600 hover:text-white font-bold cursor-pointer"
+            >
+              {copiedKey === 'wg' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedKey === 'wg' ? 'تم النسخ' : 'نسخ الأوامر'}</span>
+            </button>
           </div>
-        )}
+          <pre
+            dir="ltr"
+            className="p-3.5 rounded-xl bg-slate-950 text-emerald-300 font-mono text-[11px] leading-relaxed overflow-x-auto"
+          >
+            {WALLED_GARDEN_SCRIPT}
+          </pre>
+        </div>
+
+        {/* Login.html Button Snippet */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-bold text-slate-700 dark:text-slate-200">
+              2) كود الزر لوضعه داخل صفحة login.html في المايكروتك
+            </span>
+            <button
+              type="button"
+              onClick={() => handleCopy(MIKROTIK_BUTTON_HTML, 'btn')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-blue-600 hover:text-white font-bold cursor-pointer"
+            >
+              {copiedKey === 'btn' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedKey === 'btn' ? 'تم النسخ' : 'نسخ كود الزر'}</span>
+            </button>
+          </div>
+          <pre
+            dir="ltr"
+            className="p-3.5 rounded-xl bg-slate-950 text-sky-300 font-mono text-[11px] leading-relaxed overflow-x-auto"
+          >
+            {MIKROTIK_BUTTON_HTML}
+          </pre>
+        </div>
       </div>
 
-      {/* Reset Demo */}
-      <div className="rounded-2xl border border-red-200 dark:border-red-900/80 bg-red-50/50 dark:bg-red-950/20 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
-        <div className="space-y-1">
-          <h2 className="font-display text-sm font-extrabold text-red-700 dark:text-red-300">
-            إعادة تهيئة بيانات التجربة
-          </h2>
-          <p className="text-xs text-slate-600 dark:text-slate-400">
-            يعيد جميع الكروت والحسابات والمديونيات والطلبات إلى الحالة الافتراضية.
-          </p>
+      {/* Cloud Inventory Maintenance */}
+      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0F1624] p-4 sm:p-5 space-y-4 text-xs">
+        <div className="flex items-center gap-2 font-display text-sm font-extrabold text-slate-900 dark:text-white">
+          <Database className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+          <span>أدوات المخزون وقاعدة البيانات السحابية</span>
         </div>
-        <button
-          type="button"
-          onClick={handleResetDemo}
-          className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 text-xs font-bold rounded-xl bg-red-600 hover:bg-red-500 text-white cursor-pointer whitespace-nowrap"
-        >
-          <RotateCcw className="w-4 h-4" />
-          <span>إعادة تهيئة الآن</span>
-        </button>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <button
+            type="button"
+            disabled={seeding}
+            onClick={handleSeedStarter}
+            className="min-h-[46px] inline-flex items-center justify-center gap-2 px-4 font-bold rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50 cursor-pointer"
+          >
+            <Sparkles className="w-4 h-4" />
+            <span>{seeding ? 'جاري التهيئة...' : 'إضافة 10 كروت مبدئية للتجربة'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={handleSyncCounts}
+            className="min-h-[46px] inline-flex items-center justify-center gap-2 px-4 font-bold rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
+            <span>{syncing ? 'جاري المزامنة...' : 'مزامنة عداد المخزون السحابي'}</span>
+          </button>
+        </div>
       </div>
     </div>
   );

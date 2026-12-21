@@ -1,11 +1,19 @@
 import React, { useMemo, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { Download, FileSpreadsheet, Plus, Trash2, Upload } from 'lucide-react';
-import { db } from '../../lib/db';
-import { importVouchersBatch, type ImportableVoucherRow } from '../../services/domainService';
+import {
+  useAdminBatches,
+  useAdminProfileMappings,
+  useAdminVouchers,
+} from '../../hooks/useFirestoreData';
+import {
+  addProfileMapping,
+  deleteProfileMapping,
+  importVouchersBatch,
+  type ParsedVoucherCandidate,
+} from '../../services/domainService';
 import { useAppStore } from '../../store/useAppStore';
 import { VOUCHER_CATEGORIES, type VoucherCategory } from '../../types/models';
-import { exportRowsToCSV, formatDateTime, formatNumber, generateId } from '../../utils/format';
+import { exportRowsToCSV, formatDateTime, formatNumber } from '../../utils/format';
 
 interface ParsedRow {
   idx: number;
@@ -21,9 +29,9 @@ const VALID_CATEGORIES = new Set<number>([100, 200, 300, 500, 1000]);
 
 export default function AdminImportVouchers() {
   const { currentUser, addToast } = useAppStore();
-  const mappings = useLiveQuery(() => db.profileMappings.toArray()) ?? [];
-  const batches = useLiveQuery(() => db.voucherBatches.orderBy('importedAt').reverse().toArray()) ?? [];
-  const existingVouchers = useLiveQuery(() => db.vouchers.toArray()) ?? [];
+  const mappings = useAdminProfileMappings();
+  const batches = useAdminBatches();
+  const { vouchers: existingVouchers } = useAdminVouchers();
 
   const [fileName, setFileName] = useState('');
   const [fileSize, setFileSize] = useState(0);
@@ -162,34 +170,41 @@ export default function AdminImportVouchers() {
       return;
     }
 
-    const validRows: ImportableVoucherRow[] = evaluatedRows
-      .filter((r) => r.issue === 'NONE' && r.resolvedCategory !== null)
-      .map((r) => ({
-        username: r.username,
-        password: r.password,
-        profile: r.profile || `CARD${r.resolvedCategory}`,
-        category: r.resolvedCategory as VoucherCategory,
-      }));
+    const candidates: ParsedVoucherCandidate[] = evaluatedRows.map((r) => ({
+      username: r.username,
+      password: r.password,
+      profile: r.profile || (r.resolvedCategory ? `CARD${r.resolvedCategory}` : ''),
+      category: r.resolvedCategory,
+      status:
+        r.issue === 'NONE'
+          ? 'VALID'
+          : r.issue === 'DUPLICATE_DB' || r.issue === 'DUPLICATE_FILE'
+            ? 'DUPLICATE'
+            : r.issue === 'INVALID'
+              ? 'INVALID'
+              : 'UNCLASSIFIED',
+    }));
 
-    if (validRows.length === 0) {
+    if (counts.valid === 0) {
       addToast({ type: 'error', title: 'لا توجد سجلات جديدة صالحة للاستيراد' });
       return;
     }
 
     setImporting(true);
     try {
-      const res = await importVouchersBatch(currentUser, {
+      const res = await importVouchersBatch({
+        admin: currentUser,
         fileName,
-        validRows,
-        totalRecords: counts.total,
-        duplicateRecords: counts.duplicates,
-        invalidRecords: counts.invalid,
-        unclassifiedRecords: counts.unclassified,
+        rows: candidates,
       });
+      if (!res.ok) {
+        addToast({ type: 'error', title: res.error || 'فشل الاستيراد' });
+        return;
+      }
       addToast({
         type: 'success',
-        title: `تم استيراد ${res.importedCount} كرت بنجاح`,
-        message: `رقم الدفعة: ${res.batch.id}`,
+        title: `تم استيراد ${res.batch?.importedRecords ?? counts.valid} كرت إلى السحابة بنجاح`,
+        message: res.batch ? `رقم الدفعة: ${res.batch.id}` : undefined,
       });
       setRawObjects([]);
       setFileName('');
@@ -214,13 +229,22 @@ export default function AdminImportVouchers() {
   const handleAddMapping = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newMapProfile.trim()) return;
-    await db.profileMappings.put({
-      id: generateId('MAP'),
-      profileName: newMapProfile.trim(),
-      category: newMapCat,
-    });
-    setNewMapProfile('');
-    addToast({ type: 'success', title: 'تمت إضافة ربط الباقة بنجاح' });
+    try {
+      await addProfileMapping(newMapProfile.trim(), newMapCat);
+      setNewMapProfile('');
+      addToast({ type: 'success', title: 'تمت إضافة ربط الباقة بنجاح' });
+    } catch {
+      addToast({ type: 'error', title: 'تعذر حفظ ربط الباقة' });
+    }
+  };
+
+  const handleDeleteMapping = async (id: string) => {
+    try {
+      await deleteProfileMapping(id);
+      addToast({ type: 'info', title: 'تم حذف ربط الباقة' });
+    } catch {
+      addToast({ type: 'error', title: 'تعذر حذف ربط الباقة' });
+    }
   };
 
   return (
@@ -231,7 +255,7 @@ export default function AdminImportVouchers() {
             رفع واستيراد كروت الإنترنت
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            يدعم ملفات CSV و XLSX و TXT مع فحص التكرار والتصنيف التلقائي على الفئات الخمس
+            يدعم ملفات CSV و XLSX و TXT من MikroTik User Manager مع فحص التكرار والحفظ المباشر في السحابة
           </p>
         </div>
         <button
@@ -387,7 +411,7 @@ export default function AdminImportVouchers() {
               onClick={handleImportConfirm}
               className="min-h-[44px] px-5 text-xs font-bold rounded-xl bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50 cursor-pointer"
             >
-              {importing ? 'جاري الاستيراد...' : `تأكيد استيراد ${counts.valid} كرت`}
+              {importing ? 'جاري الرفع للسحابة...' : `تأكيد استيراد ${counts.valid} كرت`}
             </button>
           </div>
         </div>
@@ -427,21 +451,27 @@ export default function AdminImportVouchers() {
           </form>
 
           <div className="divide-y divide-slate-100 dark:divide-slate-800/80 border border-slate-200/80 dark:border-slate-800 rounded-xl overflow-hidden">
-            {mappings.map((m) => (
-              <div key={m.id} className="px-3.5 py-2.5 flex items-center justify-between text-xs">
-                <span className="font-mono font-bold" dir="ltr">{m.profileName}</span>
-                <div className="flex items-center gap-3">
-                  <span className="font-mono font-bold text-blue-600 dark:text-blue-400">فئة {m.category} ريال</span>
-                  <button
-                    type="button"
-                    onClick={() => db.profileMappings.delete(m.id)}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+            {mappings.length === 0 ? (
+              <div className="px-4 py-6 text-center text-xs text-slate-400">
+                لا توجد روابط باقات بعد. يمكنك إضافة ربط يدوي أو تهيئة الروابط الافتراضية من الإعدادات.
               </div>
-            ))}
+            ) : (
+              mappings.map((m) => (
+                <div key={m.id} className="px-3.5 py-2.5 flex items-center justify-between text-xs">
+                  <span className="font-mono font-bold" dir="ltr">{m.profileName}</span>
+                  <div className="flex items-center gap-3">
+                    <span className="font-mono font-bold text-blue-600 dark:text-blue-400">فئة {m.category} ريال</span>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteMapping(m.id)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </div>
 
@@ -450,24 +480,30 @@ export default function AdminImportVouchers() {
             سجل دفعات الاستيراد
           </h2>
           <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
-            {batches.map((b) => (
-              <div key={b.id} className="py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div>
-                  <div className="font-mono font-bold text-slate-900 dark:text-white" dir="ltr">{b.fileName}</div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">
-                    {b.id} · {formatDateTime(b.importedAt)} · بواسطة {b.importedBy}
+            {batches.length === 0 ? (
+              <div className="py-6 text-center text-xs text-slate-400">
+                لم يتم استيراد أي دفعات كروت حتى الآن.
+              </div>
+            ) : (
+              batches.map((b) => (
+                <div key={b.id} className="py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div>
+                    <div className="font-mono font-bold text-slate-900 dark:text-white" dir="ltr">{b.fileName}</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      {b.id} · {formatDateTime(b.importedAt)} · بواسطة {b.importedBy}
+                    </div>
+                  </div>
+                  <div className="font-mono tabular-nums text-[11px] text-left">
+                    <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                      {formatNumber(b.importedRecords)} مستورد
+                    </span>
+                    {b.duplicateRecords > 0 && (
+                      <span className="text-amber-600 mr-2">{b.duplicateRecords} مكرر</span>
+                    )}
                   </div>
                 </div>
-                <div className="font-mono tabular-nums text-[11px] text-left">
-                  <span className="text-emerald-600 dark:text-emerald-400 font-bold">
-                    {formatNumber(b.importedRecords)} مستورد
-                  </span>
-                  {b.duplicateRecords > 0 && (
-                    <span className="text-amber-600 mr-2">{b.duplicateRecords} مكرر</span>
-                  )}
-                </div>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         </div>
       </div>

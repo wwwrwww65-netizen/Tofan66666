@@ -1,5 +1,4 @@
-import { useMemo } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
+import { useMemo, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -20,13 +19,20 @@ import {
   Banknote,
   Clock,
   ShoppingCart,
+  Sparkles,
   Store,
   Ticket,
   TrendingUp,
   UserRound,
   Wallet,
 } from 'lucide-react';
-import { db } from '../../lib/db';
+import {
+  useAdminTransactions,
+  useAdminUsers,
+  useAdminVouchers,
+} from '../../hooks/useFirestoreData';
+import { seedStarterCloudData } from '../../services/domainService';
+import { useAppStore } from '../../store/useAppStore';
 import { VOUCHER_CATEGORIES } from '../../types/models';
 import {
   formatDateTime,
@@ -37,9 +43,11 @@ import {
 } from '../../utils/format';
 
 export default function AdminOverview({ onNavigateSection }: { onNavigateSection: (tab: string) => void }) {
-  const users = useLiveQuery(() => db.users.toArray()) ?? [];
-  const vouchers = useLiveQuery(() => db.vouchers.toArray()) ?? [];
-  const transactions = useLiveQuery(() => db.transactions.orderBy('createdAt').reverse().toArray()) ?? [];
+  const { currentUser, addToast } = useAppStore();
+  const { users } = useAdminUsers();
+  const { vouchers } = useAdminVouchers();
+  const { transactions } = useAdminTransactions();
+  const [seeding, setSeeding] = useState(false);
 
   const stats = useMemo(() => {
     const distributors = users.filter((u) => u.role === 'DISTRIBUTOR' && u.status !== 'PENDING' && u.status !== 'REJECTED');
@@ -155,6 +163,21 @@ export default function AdminOverview({ onNavigateSection }: { onNavigateSection
     return list;
   }, [users, vouchers, stats.pendingCount]);
 
+  const handleSeedStarter = async () => {
+    if (!currentUser || seeding) return;
+    setSeeding(true);
+    try {
+      const res = await seedStarterCloudData(currentUser);
+      addToast({
+        type: 'success',
+        title: `تمت إضافة ${res.count} كروت مبدئية بنجاح`,
+        message: 'تم تفعيل ربط الباقات وتحديث عداد المخزون السحابي.',
+      });
+    } finally {
+      setSeeding(false);
+    }
+  };
+
   const kpis = [
     {
       label: 'إجمالي المبيعات',
@@ -216,18 +239,30 @@ export default function AdminOverview({ onNavigateSection }: { onNavigateSection
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-2">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">
             لوحة المعلومات العامة
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            متابعة لحظية للمبيعات، المديونيات، المخزون، وطلبات التفعيل
+            متابعة لحظية للمبيعات، المديونيات، المخزون، وطلبات التفعيل عبر السحابة
           </p>
         </div>
+
+        {vouchers.length === 0 && (
+          <button
+            type="button"
+            disabled={seeding}
+            onClick={() => void handleSeedStarter()}
+            className="min-h-[42px] inline-flex items-center gap-2 px-4 text-xs font-bold rounded-xl bg-teal-600 hover:bg-teal-500 text-white disabled:opacity-60 cursor-pointer"
+          >
+            <Sparkles className="w-4 h-4" />
+            <span>{seeding ? 'جاري التهيئة...' : 'إضافة 10 كروت مبدئية للتجربة'}</span>
+          </button>
+        )}
       </div>
 
-      {/* 8 KPI Cards — 2-col on mobile, 4-col on xl */}
+      {/* 8 KPI Cards */}
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
         {kpis.map((item) => {
           const Icon = item.icon;
@@ -417,68 +452,73 @@ export default function AdminOverview({ onNavigateSection }: { onNavigateSection
             </button>
           </div>
 
-          {/* Mobile Card List */}
-          <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800/80">
-            {transactions.slice(0, 8).map((tx) => (
-              <div key={tx.id} className="p-3.5 flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{tx.userName}</div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    {getTransactionTypeLabel(tx.type)} · {formatDateTime(tx.createdAt)}
-                  </div>
-                </div>
-                <div
-                  className={`font-mono tabular-nums text-xs font-extrabold whitespace-nowrap ${
-                    tx.type === 'PAYMENT'
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-slate-900 dark:text-white'
-                  }`}
-                >
-                  {tx.type === 'PAYMENT' ? '+' : ''}
-                  {formatYER(tx.amount)}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* Desktop Table */}
-          <div className="hidden md:block overflow-x-auto">
-            <table className="w-full text-right text-xs">
-              <thead className="bg-slate-50/80 dark:bg-slate-800/50 border-b border-slate-200/80 dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                <tr>
-                  <th className="py-3 px-4 font-bold">المستخدم</th>
-                  <th className="py-3 px-4 font-bold">العملية</th>
-                  <th className="py-3 px-4 font-bold">القيمة</th>
-                  <th className="py-3 px-4 font-bold">التاريخ</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+          {transactions.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+              لا توجد عمليات مالية مسجلة حتى الآن.
+            </div>
+          ) : (
+            <>
+              <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800/80">
                 {transactions.slice(0, 8).map((tx) => (
-                  <tr key={tx.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
-                    <td className="py-3 px-4 font-bold text-slate-900 dark:text-white">{tx.userName}</td>
-                    <td className="py-3 px-4 text-slate-600 dark:text-slate-300">
-                      {getTransactionTypeLabel(tx.type)}
-                    </td>
-                    <td
-                      className={`py-3 px-4 font-mono tabular-nums font-bold ${
+                  <div key={tx.id} className="p-3.5 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{tx.userName}</div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        {getTransactionTypeLabel(tx.type)} · {formatDateTime(tx.createdAt)}
+                      </div>
+                    </div>
+                    <div
+                      className={`font-mono tabular-nums text-xs font-extrabold whitespace-nowrap ${
                         tx.type === 'PAYMENT'
                           ? 'text-emerald-600 dark:text-emerald-400'
                           : 'text-slate-900 dark:text-white'
                       }`}
                     >
+                      {tx.type === 'PAYMENT' ? '+' : ''}
                       {formatYER(tx.amount)}
-                    </td>
-                    <td className="py-3 px-4 tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                      {formatDateTime(tx.createdAt)}
-                    </td>
-                  </tr>
+                    </div>
+                  </div>
                 ))}
-              </tbody>
-            </table>
-          </div>
+              </div>
+
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-right text-xs">
+                  <thead className="bg-slate-50/80 dark:bg-slate-800/50 border-b border-slate-200/80 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                    <tr>
+                      <th className="py-3 px-4 font-bold">المستخدم</th>
+                      <th className="py-3 px-4 font-bold">العملية</th>
+                      <th className="py-3 px-4 font-bold">القيمة</th>
+                      <th className="py-3 px-4 font-bold">التاريخ</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                    {transactions.slice(0, 8).map((tx) => (
+                      <tr key={tx.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
+                        <td className="py-3 px-4 font-bold text-slate-900 dark:text-white">{tx.userName}</td>
+                        <td className="py-3 px-4 text-slate-600 dark:text-slate-300">
+                          {getTransactionTypeLabel(tx.type)}
+                        </td>
+                        <td
+                          className={`py-3 px-4 font-mono tabular-nums font-bold ${
+                            tx.type === 'PAYMENT'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-slate-900 dark:text-white'
+                          }`}
+                        >
+                          {formatYER(tx.amount)}
+                        </td>
+                        <td className="py-3 px-4 tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                          {formatDateTime(tx.createdAt)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
         </div>
 
-        {/* Important Alerts */}
         <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0F1624] overflow-hidden flex flex-col">
           <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between">
             <div className="flex items-center gap-2">

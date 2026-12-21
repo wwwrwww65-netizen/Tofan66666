@@ -1,136 +1,198 @@
 import { create } from 'zustand';
-import { db } from '../lib/db';
+import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
+import { doc, getDoc, onSnapshot, type Unsubscribe } from 'firebase/firestore';
+import {
+  auth,
+  firestore,
+  handleFirestoreError,
+  isBootstrapAdminEmail,
+  mapFirebaseAuthError,
+  OperationType,
+  signInWithCredentials,
+  signInWithGooglePopup,
+  signOutFirebase,
+  testFirestoreConnection,
+} from '../lib/firebase';
+import { ensureAdminProfile } from '../services/domainService';
 import type { User } from '../types/models';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
-export interface ToastItem {
+export interface ToastMessage {
   id: string;
   type: 'success' | 'error' | 'warning' | 'info';
   title: string;
   message?: string;
 }
 
-interface AppStoreState {
-  currentUser: User | null;
-  authHydrated: boolean;
-  theme: ThemeMode;
-  toasts: ToastItem[];
-  hydrateAuth: () => Promise<void>;
-  setSessionUser: (user: User, remember?: boolean) => void;
-  refreshCurrentUser: () => Promise<void>;
-  logout: () => void;
-  setTheme: (mode: ThemeMode) => void;
-  addToast: (toast: Omit<ToastItem, 'id'>) => void;
-  removeToast: (id: string) => void;
-}
+const THEME_KEY = 'tufan_theme_mode_v1';
 
-const THEME_STORAGE_KEY = 'tufan_theme_mode';
-const SESSION_STORAGE_KEY = 'tufan_demo_session_uid';
-
-export function applyThemeToDocument(mode: ThemeMode) {
-  if (typeof document === 'undefined') return;
-  const prefersDark =
-    typeof window !== 'undefined' &&
-    window.matchMedia &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches;
-  const isDark = mode === 'dark' || (mode === 'system' && prefersDark);
-  document.documentElement.classList.toggle('dark', isDark);
-}
-
-function getInitialTheme(): ThemeMode {
+export function getStoredTheme(): ThemeMode {
   try {
-    const saved = localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === 'light' || saved === 'dark' || saved === 'system') return saved;
+    const val = localStorage.getItem(THEME_KEY);
+    if (val === 'light' || val === 'dark' || val === 'system') return val;
   } catch {
-    // ignore
+    // Ignore storage errors
   }
   return 'system';
 }
 
-export const useAppStore = create<AppStoreState>((set, get) => {
-  const initialTheme = getInitialTheme();
-  applyThemeToDocument(initialTheme);
+export function applyThemeToDocument(mode: ThemeMode) {
+  const root = document.documentElement;
+  const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+  const isDark = mode === 'dark' || (mode === 'system' && prefersDark);
+  root.classList.toggle('dark', isDark);
+}
 
-  return {
-    currentUser: null,
-    authHydrated: false,
-    theme: initialTheme,
-    toasts: [],
+interface AppState {
+  firebaseUser: FirebaseUser | null;
+  currentUser: User | null;
+  authHydrated: boolean;
+  signingIn: boolean;
+  theme: ThemeMode;
+  toasts: ToastMessage[];
 
-    hydrateAuth: async () => {
-      try {
-        const uid =
-          localStorage.getItem(SESSION_STORAGE_KEY) || sessionStorage.getItem(SESSION_STORAGE_KEY);
-        if (uid) {
-          const user = await db.users.get(uid);
-          if (user && user.status === 'ACTIVE') {
-            set({ currentUser: user, authHydrated: true });
-            return;
+  initAuth: () => () => void;
+  loginWithPassword: (
+    usernameOrEmail: string,
+    password: string,
+  ) => Promise<{ ok: boolean; user?: User | null; error?: string }>;
+  loginWithGoogle: () => Promise<{ ok: boolean; user?: User | null; error?: string }>;
+  logout: () => Promise<void>;
+  setTheme: (mode: ThemeMode) => void;
+  addToast: (toast: Omit<ToastMessage, 'id'>) => void;
+  removeToast: (id: string) => void;
+}
+
+let userProfileUnsub: Unsubscribe | null = null;
+let authUnsub: Unsubscribe | null = null;
+
+export const useAppStore = create<AppState>((set, get) => ({
+  firebaseUser: null,
+  currentUser: null,
+  authHydrated: false,
+  signingIn: false,
+  theme: getStoredTheme(),
+  toasts: [],
+
+  initAuth: () => {
+    if (authUnsub) {
+      return () => {};
+    }
+
+    void testFirestoreConnection();
+
+    authUnsub = onAuthStateChanged(auth, async (fbUser) => {
+      if (userProfileUnsub) {
+        userProfileUnsub();
+        userProfileUnsub = null;
+      }
+
+      if (!fbUser) {
+        set({ firebaseUser: null, currentUser: null, authHydrated: true });
+        return;
+      }
+
+      set({ firebaseUser: fbUser });
+
+      if (isBootstrapAdminEmail(fbUser.email) && fbUser.emailVerified) {
+        try {
+          await ensureAdminProfile(fbUser);
+        } catch (err) {
+          console.error('Admin bootstrap check failed:', err);
+        }
+      }
+
+      userProfileUnsub = onSnapshot(
+        doc(firestore, 'users', fbUser.uid),
+        (snap) => {
+          if (snap.exists()) {
+            set({ currentUser: snap.data() as User, authHydrated: true });
+          } else {
+            set({ currentUser: null, authHydrated: true });
           }
-        }
-      } catch {
-        // ignore storage errors
-      }
-      set({ currentUser: null, authHydrated: true });
-    },
+        },
+        (err) => {
+          set({ authHydrated: true });
+          handleFirestoreError(err, OperationType.GET, `users/${fbUser.uid}`);
+        },
+      );
+    });
 
-    setSessionUser: (user, remember = true) => {
-      try {
-        if (remember) {
-          localStorage.setItem(SESSION_STORAGE_KEY, user.id);
-          sessionStorage.removeItem(SESSION_STORAGE_KEY);
-        } else {
-          sessionStorage.setItem(SESSION_STORAGE_KEY, user.id);
-          localStorage.removeItem(SESSION_STORAGE_KEY);
-        }
-      } catch {
-        // ignore
-      }
-      set({ currentUser: user, authHydrated: true });
-    },
+    return () => {};
+  },
 
-    refreshCurrentUser: async () => {
-      const current = get().currentUser;
-      if (!current) return;
-      const fresh = await db.users.get(current.id);
-      if (!fresh || fresh.status !== 'ACTIVE') {
-        get().logout();
+  loginWithPassword: async (usernameOrEmail, password) => {
+    set({ signingIn: true });
+    try {
+      const fbUser = await signInWithCredentials(usernameOrEmail, password);
+      const snap = await getDoc(doc(firestore, 'users', fbUser.uid));
+      const profile = snap.exists() ? (snap.data() as User) : null;
+      set({ signingIn: false, firebaseUser: fbUser, currentUser: profile });
+      return { ok: true, user: profile };
+    } catch (err: unknown) {
+      set({ signingIn: false });
+      return { ok: false, error: mapFirebaseAuthError(err) };
+    }
+  },
+
+  loginWithGoogle: async () => {
+    set({ signingIn: true });
+    try {
+      const fbUser = await signInWithGooglePopup();
+      let profile: User | null = null;
+      if (isBootstrapAdminEmail(fbUser.email) && fbUser.emailVerified) {
+        profile = await ensureAdminProfile(fbUser);
       } else {
-        set({ currentUser: fresh });
+        const snap = await getDoc(doc(firestore, 'users', fbUser.uid));
+        profile = snap.exists() ? (snap.data() as User) : null;
       }
-    },
+      set({ signingIn: false, firebaseUser: fbUser, currentUser: profile });
+      return { ok: true, user: profile };
+    } catch (err: unknown) {
+      set({ signingIn: false });
+      return { ok: false, error: mapFirebaseAuthError(err) };
+    }
+  },
 
-    logout: () => {
-      try {
-        localStorage.removeItem(SESSION_STORAGE_KEY);
-        sessionStorage.removeItem(SESSION_STORAGE_KEY);
-      } catch {
-        // ignore
-      }
-      set({ currentUser: null });
-    },
+  logout: async () => {
+    if (userProfileUnsub) {
+      userProfileUnsub();
+      userProfileUnsub = null;
+    }
+    await signOutFirebase();
+    set({ firebaseUser: null, currentUser: null });
+    get().addToast({
+      type: 'info',
+      title: 'تم تسجيل الخروج بنجاح',
+    });
+  },
 
-    setTheme: (mode) => {
-      try {
-        localStorage.setItem(THEME_STORAGE_KEY, mode);
-      } catch {
-        // ignore
-      }
-      applyThemeToDocument(mode);
-      set({ theme: mode });
-    },
+  setTheme: (mode) => {
+    try {
+      localStorage.setItem(THEME_KEY, mode);
+    } catch {
+      // Ignore
+    }
+    applyThemeToDocument(mode);
+    set({ theme: mode });
+  },
 
-    addToast: (toast) => {
-      const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      set((s) => ({ toasts: [...s.toasts, { ...toast, id }] }));
-      window.setTimeout(() => {
-        get().removeToast(id);
-      }, 4200);
-    },
+  addToast: (toast) => {
+    const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    set((state) => ({
+      toasts: [...state.toasts, { ...toast, id }],
+    }));
+    window.setTimeout(() => {
+      set((state) => ({
+        toasts: state.toasts.filter((t) => t.id !== id),
+      }));
+    }, 4500);
+  },
 
-    removeToast: (id) => {
-      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
-    },
-  };
-});
+  removeToast: (id) => {
+    set((state) => ({
+      toasts: state.toasts.filter((t) => t.id !== id),
+    }));
+  },
+}));

@@ -1,8 +1,8 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
-import { ensureDatabaseSeeded } from './lib/db';
 import { applyThemeToDocument, useAppStore } from './store/useAppStore';
 import { OfflineIndicator, ToastContainer } from './components/shared/SharedUI';
+import { ErrorBoundary } from './components/shared/ErrorBoundary';
 import type { UserRole } from './types/models';
 
 const PortalPage = lazy(() => import('./features/portal/PortalPage'));
@@ -22,23 +22,18 @@ function PageLoader() {
   );
 }
 
-function ReadyGate({ ready, children }: { ready: boolean; children: React.ReactNode }) {
-  if (!ready) return <PageLoader />;
-  return <Suspense fallback={<PageLoader />}>{children}</Suspense>;
-}
-
 function RequireRole({
   role,
-  ready,
   children,
 }: {
   role: UserRole;
-  ready: boolean;
   children: React.ReactNode;
 }) {
   const { currentUser, authHydrated } = useAppStore();
-  if (!ready || !authHydrated) return <PageLoader />;
-  if (!currentUser) return <Navigate to="/" replace />;
+  if (!authHydrated) return <PageLoader />;
+  if (!currentUser || currentUser.status !== 'ACTIVE') {
+    return <Navigate to="/portal" replace />;
+  }
   if (currentUser.role !== role) {
     if (currentUser.role === 'ADMIN') return <Navigate to="/admin" replace />;
     if (currentUser.role === 'DISTRIBUTOR') return <Navigate to="/distributor" replace />;
@@ -65,7 +60,6 @@ function NetworkLoginHome() {
   }, [navigate]);
 
   useEffect(() => {
-    // Quietly prefetch the Portal chunk once the hotspot page is idle for instant transition
     const prefetch = () => {
       void import('./features/portal/PortalPage');
     };
@@ -87,20 +81,12 @@ function NetworkLoginHome() {
 }
 
 export default function App() {
-  const { hydrateAuth, theme } = useAppStore();
-  const [ready, setReady] = useState(false);
+  const { initAuth, theme } = useAppStore();
 
   useEffect(() => {
-    let active = true;
-    (async () => {
-      await ensureDatabaseSeeded();
-      await hydrateAuth();
-      if (active) setReady(true);
-    })();
-    return () => {
-      active = false;
-    };
-  }, [hydrateAuth]);
+    const unsub = initAuth();
+    return () => unsub();
+  }, [initAuth]);
 
   useEffect(() => {
     applyThemeToDocument(theme);
@@ -115,53 +101,55 @@ export default function App() {
   }, [theme]);
 
   return (
-    <BrowserRouter>
-      <Routes>
-        <Route path="/" element={<NetworkLoginHome />} />
-        <Route
-          path="/portal"
-          element={
-            <ReadyGate ready={ready}>
-              <PortalPage />
-            </ReadyGate>
-          }
-        />
-        <Route
-          path="/register"
-          element={
-            <ReadyGate ready={ready}>
-              <RegisterPage />
-            </ReadyGate>
-          }
-        />
-        <Route
-          path="/distributor/*"
-          element={
-            <RequireRole role="DISTRIBUTOR" ready={ready}>
-              <DistributorDashboard />
-            </RequireRole>
-          }
-        />
-        <Route
-          path="/customer/*"
-          element={
-            <RequireRole role="CUSTOMER" ready={ready}>
-              <CustomerDashboard />
-            </RequireRole>
-          }
-        />
-        <Route
-          path="/admin/*"
-          element={
-            <RequireRole role="ADMIN" ready={ready}>
-              <AdminDashboard />
-            </RequireRole>
-          }
-        />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-      <ToastContainer />
-      <OfflineIndicator />
-    </BrowserRouter>
+    <ErrorBoundary>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/" element={<NetworkLoginHome />} />
+          <Route
+            path="/portal"
+            element={
+              <Suspense fallback={<PageLoader />}>
+                <PortalPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/register"
+            element={
+              <Suspense fallback={<PageLoader />}>
+                <RegisterPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/distributor/*"
+            element={
+              <RequireRole role="DISTRIBUTOR">
+                <DistributorDashboard />
+              </RequireRole>
+            }
+          />
+          <Route
+            path="/customer/*"
+            element={
+              <RequireRole role="CUSTOMER">
+                <CustomerDashboard />
+              </RequireRole>
+            }
+          />
+          <Route
+            path="/admin/*"
+            element={
+              <RequireRole role="ADMIN">
+                <AdminDashboard />
+              </RequireRole>
+            }
+          />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+        <ToastContainer />
+        <OfflineIndicator />
+      </BrowserRouter>
+    </ErrorBoundary>
   );
 }

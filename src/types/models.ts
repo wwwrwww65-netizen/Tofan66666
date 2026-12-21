@@ -1,6 +1,6 @@
 export type UserRole = 'ADMIN' | 'DISTRIBUTOR' | 'CUSTOMER';
 
-export type UserStatus = 'PENDING' | 'ACTIVE' | 'REJECTED' | 'SUSPENDED' | 'DELETED';
+export type UserStatus = 'PENDING' | 'ACTIVE' | 'REJECTED' | 'SUSPENDED';
 
 export type VoucherCategory = 100 | 200 | 300 | 500 | 1000;
 
@@ -18,22 +18,24 @@ export type PaymentMethod = 'CASH' | 'TRANSFER' | 'OTHER';
 
 export interface User {
   id: string;
+  email: string;
   fullName: string;
   phone: string;
   neighborhood: string;
   username: string;
-  password: string; // Demo only — Production uses Argon2id hash on backend
   role: UserRole;
   status: UserStatus;
   creditLimit: number; // integer YER
   outstandingDebt: number; // integer YER
   createdAt: string;
+  updatedAt: string;
   approvedAt?: string;
   approvedBy?: string;
   rejectedReason?: string;
   suspendedReason?: string;
   notes?: string;
-  lastAlertThreshold?: number; // 0 | 80 | 100 to avoid spamming
+  lastAlertThreshold?: number; // 0 | 80 | 100
+  lastSaleTxId?: string;
 }
 
 export interface Voucher {
@@ -50,6 +52,17 @@ export interface Voucher {
   soldAt?: string;
   saleTransactionId?: string;
   createdAt: string;
+  updatedAt: string;
+}
+
+export interface StockSummary {
+  id: string; // 'counts'
+  c100: number;
+  c200: number;
+  c300: number;
+  c500: number;
+  c1000: number;
+  updatedAt: string;
 }
 
 export interface Transaction {
@@ -89,8 +102,8 @@ export interface VoucherBatch {
 
 export interface AppNotification {
   id: string;
-  userId?: string; // undefined = admin/global
-  targetRole?: UserRole;
+  userId: string; // UID or 'ADMIN'
+  targetRole: UserRole;
   type:
     | 'CREDIT_80'
     | 'CREDIT_100'
@@ -147,6 +160,35 @@ export interface SystemSettings {
   enableRegistrationAlerts: boolean;
   version: string;
 }
+
+export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
+  id: 'default',
+  networkName: 'شبكة طوفان الأقصى',
+  supportPhone: '770000000',
+  currency: 'ريال',
+  timezone: 'Asia/Aden',
+  enableDistributorSales: true,
+  enableCustomerSales: true,
+  defaultDistributorCreditLimit: 30000,
+  defaultCustomerCreditLimit: 5000,
+  creditWarningThresholdPercent: 80,
+  lowStockThreshold: 5,
+  showVoucherPasswordByDefault: false,
+  enable80Alert: true,
+  enableStockAlerts: true,
+  enableRegistrationAlerts: true,
+  version: '2.0.0-cloud',
+};
+
+export const EMPTY_STOCK_SUMMARY: StockSummary = {
+  id: 'counts',
+  c100: 0,
+  c200: 0,
+  c300: 0,
+  c500: 0,
+  c1000: 0,
+  updatedAt: new Date(0).toISOString(),
+};
 
 export const VOUCHER_CATEGORIES: Array<{
   category: VoucherCategory;

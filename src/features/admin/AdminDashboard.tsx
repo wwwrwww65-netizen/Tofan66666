@@ -1,6 +1,5 @@
-import React, { Suspense, lazy, useState } from 'react';
+import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useLiveQuery } from 'dexie-react-hooks';
 import {
   Bell,
   ChartNoAxesCombined,
@@ -22,9 +21,9 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import { db } from '../../lib/db';
+import { useAdminUsers } from '../../hooks/useFirestoreData';
 import { useAppStore } from '../../store/useAppStore';
-import { DemoBanner, NotificationBell, PWAInstallButton, ThemeToggle } from '../../components/shared/SharedUI';
+import { NotificationBell, PWAInstallButton, ThemeToggle } from '../../components/shared/SharedUI';
 
 const AdminOverview = lazy(() => import('./AdminOverview'));
 const AdminRegistrations = lazy(() => import('./AdminRegistrations'));
@@ -74,8 +73,11 @@ export default function AdminDashboard() {
   const [section, setSection] = useState<AdminSection>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const pendingCount =
-    useLiveQuery(() => db.users.where('status').equals('PENDING').count()) ?? 0;
+  const { users } = useAdminUsers(Boolean(currentUser));
+  const pendingCount = useMemo(
+    () => users.filter((u) => u.status === 'PENDING').length,
+    [users],
+  );
 
   if (!currentUser) return null;
 
@@ -111,7 +113,7 @@ export default function AdminDashboard() {
       items: [
         { id: 'notifications', label: 'التنبيهات', icon: <Bell className="w-4 h-4" /> },
         { id: 'audit', label: 'سجل العمليات', icon: <History className="w-4 h-4" /> },
-        { id: 'settings', label: 'إعدادات الشبكة', icon: <Settings className="w-4 h-4" /> },
+        { id: 'settings', label: 'إعدادات الشبكة والربط', icon: <Settings className="w-4 h-4" /> },
       ],
     },
   ];
@@ -119,9 +121,9 @@ export default function AdminDashboard() {
   const allItems = navGroups.flatMap((g) => g.items);
   const currentLabel = allItems.find((i) => i.id === section)?.label ?? 'لوحة المعلومات';
 
-  const handleLogout = () => {
-    logout();
-    navigate('/');
+  const handleLogout = async () => {
+    await logout();
+    navigate('/portal');
   };
 
   const selectSection = (id: AdminSection) => {
@@ -190,8 +192,6 @@ export default function AdminDashboard() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F8FAFC] dark:bg-[#060A13] text-slate-900 dark:text-slate-100">
-      <DemoBanner onResetComplete={() => navigate('/')} />
-
       {/* Sticky Header */}
       <header className="h-16 px-3.5 sm:px-6 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/85 dark:bg-[#0B111E]/85 backdrop-blur-md flex items-center justify-between gap-3 sticky top-0 z-30 no-print">
         <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
@@ -231,7 +231,7 @@ export default function AdminDashboard() {
           <ThemeToggle />
           <button
             type="button"
-            onClick={handleLogout}
+            onClick={() => void handleLogout()}
             className="inline-flex items-center justify-center gap-1.5 h-9 px-2.5 sm:px-3 text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-red-50 hover:text-red-700 hover:border-red-200 dark:hover:bg-red-950/40 dark:hover:text-red-300 dark:hover:border-red-900 transition-colors cursor-pointer whitespace-nowrap"
             title="تسجيل الخروج"
           >
@@ -256,7 +256,7 @@ export default function AdminDashboard() {
             </button>
             <button
               type="button"
-              onClick={handleLogout}
+              onClick={() => void handleLogout()}
               className="w-full flex items-center gap-2.5 px-3 py-2.5 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-xl cursor-pointer transition-colors"
             >
               <LogOut className="w-4 h-4" />
@@ -311,7 +311,7 @@ export default function AdminDashboard() {
                 </button>
                 <button
                   type="button"
-                  onClick={handleLogout}
+                  onClick={() => void handleLogout()}
                   className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 text-xs font-bold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 rounded-xl cursor-pointer"
                 >
                   <LogOut className="w-4 h-4" />
@@ -347,12 +347,12 @@ export default function AdminDashboard() {
             {section === 'reports' && <AdminReportsView />}
             {section === 'notifications' && <AdminAuditView mode="notifications" />}
             {section === 'audit' && <AdminAuditView mode="audit" />}
-            {section === 'settings' && <AdminSettingsView onReset={() => navigate('/')} />}
+            {section === 'settings' && <AdminSettingsView />}
           </Suspense>
         </main>
       </div>
 
-      {/* Ergonomic Mobile Bottom Navigation */}
+      {/* Mobile Bottom Navigation */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-[#0B111E]/95 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800/80 pb-safe no-print">
         <div className="grid grid-cols-5 h-16 px-1">
           {mobileBottomTabs.map((tab) => {

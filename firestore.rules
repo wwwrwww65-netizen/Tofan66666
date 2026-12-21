@@ -1,0 +1,541 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Master default-deny gate
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Helper Functions
+    // =========================================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedAdminEmail() {
+      return isSignedIn() &&
+        request.auth.token.email == 'wwwrwww65@gmail.com' &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedAdminEmail() ||
+        (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isActiveBuyerData(userData) {
+      return userData.status == 'ACTIVE' && userData.role in ['DISTRIBUTOR', 'CUSTOMER'];
+    }
+
+    function isActiveBuyer() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        isActiveBuyerData(get(/databases/$(database)/documents/users/$(request.auth.uid)).data);
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidCategory(val) {
+      return val is int && val in [100, 200, 300, 500, 1000];
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // =========================================================================
+    // Atomic Purchase Verification Helpers (Single-Fetch Optimization)
+    // =========================================================================
+
+    function isValidUserDebtIncrement(userId, txData) {
+      return txData.userId == userId &&
+        txData.type == 'SALE' &&
+        incoming().outstandingDebt == existing().outstandingDebt + txData.amount &&
+        incoming().outstandingDebt <= existing().creditLimit;
+    }
+
+    function isValidVoucherSaleAtomicity(voucherId, txData, userBefore, userAfter) {
+      return txData.voucherId == voucherId &&
+        txData.userId == request.auth.uid &&
+        txData.amount == existing().price &&
+        isActiveBuyerData(userBefore) &&
+        userAfter.outstandingDebt == userBefore.outstandingDebt + existing().price &&
+        userAfter.outstandingDebt <= userBefore.creditLimit;
+    }
+
+    function isValidTxSaleAtomicity(txId, voucherBefore, voucherAfter, userBefore) {
+      return isActiveBuyerData(userBefore) &&
+        voucherBefore.status == 'AVAILABLE' &&
+        voucherAfter.status == 'SOLD' &&
+        voucherAfter.saleTransactionId == txId &&
+        incoming().amount == voucherBefore.price &&
+        incoming().debtBefore == userBefore.outstandingDebt &&
+        incoming().debtAfter == incoming().debtBefore + incoming().amount;
+    }
+
+    // =========================================================================
+    // Entity Schema Validators (Used on BOTH create and update)
+    // =========================================================================
+
+    function isValidAdmin(data) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'fullName', 'createdAt']) &&
+        isValidId(data.uid) &&
+        isNonEmptyString(data.email, 160) &&
+        isNonEmptyString(data.fullName, 120) &&
+        isNonEmptyString(data.createdAt, 64);
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll([
+          'id', 'email', 'fullName', 'phone', 'neighborhood', 'username',
+          'role', 'status', 'creditLimit', 'outstandingDebt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'email', 'fullName', 'phone', 'neighborhood', 'username',
+          'role', 'status', 'creditLimit', 'outstandingDebt', 'createdAt', 'updatedAt',
+          'approvedAt', 'approvedBy', 'rejectedReason', 'suspendedReason', 'notes',
+          'lastAlertThreshold', 'lastSaleTxId'
+        ]) &&
+        isValidId(data.id) &&
+        isNonEmptyString(data.email, 160) &&
+        isNonEmptyString(data.fullName, 120) &&
+        isNonEmptyString(data.phone, 32) &&
+        isNonEmptyString(data.neighborhood, 120) &&
+        isNonEmptyString(data.username, 64) &&
+        data.role in ['ADMIN', 'DISTRIBUTOR', 'CUSTOMER'] &&
+        data.status in ['PENDING', 'ACTIVE', 'REJECTED', 'SUSPENDED'] &&
+        data.creditLimit is int && data.creditLimit >= 0 && data.creditLimit <= 100000000 &&
+        data.outstandingDebt is int && data.outstandingDebt >= 0 && data.outstandingDebt <= 100000000 &&
+        isNonEmptyString(data.createdAt, 64) &&
+        isNonEmptyString(data.updatedAt, 64) &&
+        isOptionalString(data, 'approvedAt', 64) &&
+        isOptionalString(data, 'approvedBy', 128) &&
+        isOptionalString(data, 'rejectedReason', 500) &&
+        isOptionalString(data, 'suspendedReason', 500) &&
+        isOptionalString(data, 'notes', 1000) &&
+        isOptionalString(data, 'lastSaleTxId', 128) &&
+        (!('lastAlertThreshold' in data) || (data.lastAlertThreshold is int && data.lastAlertThreshold >= 0 && data.lastAlertThreshold <= 100));
+    }
+
+    function isValidVoucher(data) {
+      return data.keys().hasAll([
+          'id', 'username', 'password', 'category', 'price', 'profile',
+          'batchId', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'username', 'password', 'category', 'price', 'profile',
+          'batchId', 'status', 'createdAt', 'updatedAt',
+          'soldToUserId', 'soldToName', 'soldAt', 'saleTransactionId'
+        ]) &&
+        isValidId(data.id) &&
+        isNonEmptyString(data.username, 64) &&
+        data.password is string && data.password.size() <= 64 &&
+        isValidCategory(data.category) &&
+        data.price is int && data.price == data.category &&
+        isNonEmptyString(data.profile, 64) &&
+        isNonEmptyString(data.batchId, 128) &&
+        data.status in ['AVAILABLE', 'RESERVED', 'SOLD', 'REDEEMED', 'EXPIRED', 'VOID'] &&
+        isNonEmptyString(data.createdAt, 64) &&
+        isNonEmptyString(data.updatedAt, 64) &&
+        isOptionalString(data, 'soldToUserId', 128) &&
+        isOptionalString(data, 'soldToName', 120) &&
+        isOptionalString(data, 'soldAt', 64) &&
+        isOptionalString(data, 'saleTransactionId', 128);
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userName', 'userRole', 'type', 'amount',
+          'description', 'debtBefore', 'debtAfter', 'createdBy', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'userName', 'userRole', 'type', 'amount',
+          'referenceId', 'voucherId', 'voucherUsername', 'voucherCategory',
+          'paymentMethod', 'receiptNumber', 'description', 'debtBefore', 'debtAfter',
+          'creditLimitBefore', 'creditLimitAfter', 'createdBy', 'createdAt', 'idempotencyKey'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        isNonEmptyString(data.userName, 120) &&
+        data.userRole in ['ADMIN', 'DISTRIBUTOR', 'CUSTOMER'] &&
+        data.type in ['SALE', 'PAYMENT', 'CREDIT_LIMIT_CHANGE', 'ADJUSTMENT', 'REFUND', 'VOID'] &&
+        data.amount is int && data.amount >= 0 && data.amount <= 100000000 &&
+        isNonEmptyString(data.description, 500) &&
+        data.debtBefore is int && data.debtBefore >= 0 && data.debtBefore <= 100000000 &&
+        data.debtAfter is int && data.debtAfter >= 0 && data.debtAfter <= 100000000 &&
+        isNonEmptyString(data.createdBy, 128) &&
+        isNonEmptyString(data.createdAt, 64) &&
+        isOptionalString(data, 'referenceId', 128) &&
+        isOptionalString(data, 'voucherId', 128) &&
+        isOptionalString(data, 'voucherUsername', 64) &&
+        isOptionalString(data, 'receiptNumber', 64) &&
+        isOptionalString(data, 'idempotencyKey', 128) &&
+        (!('voucherCategory' in data) || isValidCategory(data.voucherCategory)) &&
+        (!('paymentMethod' in data) || data.paymentMethod in ['CASH', 'TRANSFER', 'OTHER']) &&
+        (!('creditLimitBefore' in data) || (data.creditLimitBefore is int && data.creditLimitBefore >= 0 && data.creditLimitBefore <= 100000000)) &&
+        (!('creditLimitAfter' in data) || (data.creditLimitAfter is int && data.creditLimitAfter >= 0 && data.creditLimitAfter <= 100000000));
+    }
+
+    function isValidStockSummary(data) {
+      return data.keys().hasAll(['id', 'c100', 'c200', 'c300', 'c500', 'c1000', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'c100', 'c200', 'c300', 'c500', 'c1000', 'updatedAt']) &&
+        data.id == 'counts' &&
+        data.c100 is int && data.c100 >= 0 && data.c100 <= 1000000 &&
+        data.c200 is int && data.c200 >= 0 && data.c200 <= 1000000 &&
+        data.c300 is int && data.c300 >= 0 && data.c300 <= 1000000 &&
+        data.c500 is int && data.c500 >= 0 && data.c500 <= 1000000 &&
+        data.c1000 is int && data.c1000 >= 0 && data.c1000 <= 1000000 &&
+        isNonEmptyString(data.updatedAt, 64);
+    }
+
+    function isValidVoucherBatch(data) {
+      return data.keys().hasAll([
+          'id', 'fileName', 'totalRecords', 'importedRecords', 'duplicateRecords',
+          'invalidRecords', 'unclassifiedRecords', 'importedAt', 'importedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'fileName', 'totalRecords', 'importedRecords', 'duplicateRecords',
+          'invalidRecords', 'unclassifiedRecords', 'importedAt', 'importedBy'
+        ]) &&
+        isValidId(data.id) &&
+        isNonEmptyString(data.fileName, 200) &&
+        data.totalRecords is int && data.totalRecords >= 0 && data.totalRecords <= 100000 &&
+        data.importedRecords is int && data.importedRecords >= 0 && data.importedRecords <= 100000 &&
+        data.duplicateRecords is int && data.duplicateRecords >= 0 && data.duplicateRecords <= 100000 &&
+        data.invalidRecords is int && data.invalidRecords >= 0 && data.invalidRecords <= 100000 &&
+        data.unclassifiedRecords is int && data.unclassifiedRecords >= 0 && data.unclassifiedRecords <= 100000 &&
+        isNonEmptyString(data.importedAt, 64) &&
+        isNonEmptyString(data.importedBy, 128);
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['id', 'userId', 'targetRole', 'type', 'title', 'message', 'isRead', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'targetRole', 'type', 'title', 'message', 'isRead', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        data.targetRole in ['ADMIN', 'DISTRIBUTOR', 'CUSTOMER'] &&
+        data.type in [
+          'CREDIT_80', 'CREDIT_100', 'NEW_REGISTRATION', 'ACCOUNT_APPROVED',
+          'ACCOUNT_REJECTED', 'ACCOUNT_SUSPENDED', 'LOW_STOCK', 'OUT_OF_STOCK',
+          'SALE_SUCCESS', 'PAYMENT_RECORDED', 'SYSTEM'
+        ] &&
+        isNonEmptyString(data.title, 160) &&
+        isNonEmptyString(data.message, 600) &&
+        data.isRead is bool &&
+        isNonEmptyString(data.createdAt, 64);
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['id', 'actorId', 'actorName', 'actorRole', 'action', 'targetType', 'targetId', 'details', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'actorId', 'actorName', 'actorRole', 'action', 'targetType', 'targetId', 'previousValue', 'newValue', 'details', 'createdAt']) &&
+        isValidId(data.id) &&
+        isNonEmptyString(data.actorId, 128) &&
+        isNonEmptyString(data.actorName, 120) &&
+        data.actorRole in ['ADMIN', 'DISTRIBUTOR', 'CUSTOMER'] &&
+        isNonEmptyString(data.action, 80) &&
+        data.targetType in ['USER', 'VOUCHER', 'BATCH', 'TRANSACTION', 'SETTINGS'] &&
+        isNonEmptyString(data.targetId, 128) &&
+        isOptionalString(data, 'previousValue', 500) &&
+        isOptionalString(data, 'newValue', 500) &&
+        isNonEmptyString(data.details, 600) &&
+        isNonEmptyString(data.createdAt, 64);
+    }
+
+    function isValidProfileMapping(data) {
+      return data.keys().hasAll(['id', 'profileName', 'category']) &&
+        data.keys().hasOnly(['id', 'profileName', 'category']) &&
+        isValidId(data.id) &&
+        isNonEmptyString(data.profileName, 64) &&
+        isValidCategory(data.category);
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll([
+          'id', 'networkName', 'supportPhone', 'currency', 'timezone',
+          'enableDistributorSales', 'enableCustomerSales',
+          'defaultDistributorCreditLimit', 'defaultCustomerCreditLimit',
+          'creditWarningThresholdPercent', 'lowStockThreshold',
+          'showVoucherPasswordByDefault', 'enable80Alert',
+          'enableStockAlerts', 'enableRegistrationAlerts', 'version'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'networkName', 'supportPhone', 'currency', 'timezone',
+          'enableDistributorSales', 'enableCustomerSales',
+          'defaultDistributorCreditLimit', 'defaultCustomerCreditLimit',
+          'creditWarningThresholdPercent', 'lowStockThreshold',
+          'showVoucherPasswordByDefault', 'enable80Alert',
+          'enableStockAlerts', 'enableRegistrationAlerts', 'version'
+        ]) &&
+        data.id == 'default' &&
+        isNonEmptyString(data.networkName, 120) &&
+        isNonEmptyString(data.supportPhone, 40) &&
+        isNonEmptyString(data.currency, 32) &&
+        isNonEmptyString(data.timezone, 64) &&
+        data.enableDistributorSales is bool &&
+        data.enableCustomerSales is bool &&
+        data.defaultDistributorCreditLimit is int && data.defaultDistributorCreditLimit >= 0 && data.defaultDistributorCreditLimit <= 100000000 &&
+        data.defaultCustomerCreditLimit is int && data.defaultCustomerCreditLimit >= 0 && data.defaultCustomerCreditLimit <= 100000000 &&
+        data.creditWarningThresholdPercent is int && data.creditWarningThresholdPercent >= 50 && data.creditWarningThresholdPercent <= 99 &&
+        data.lowStockThreshold is int && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 10000 &&
+        data.showVoucherPasswordByDefault is bool &&
+        data.enable80Alert is bool &&
+        data.enableStockAlerts is bool &&
+        data.enableRegistrationAlerts is bool &&
+        isNonEmptyString(data.version, 32);
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(adminId) && isAdmin() && isValidAdmin(incoming()) && incoming().uid == adminId;
+      allow update: if isValidId(adminId) && isAdmin() && isValidAdmin(incoming()) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(adminId) && isAdmin();
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId) && isValidUser(incoming()) && incoming().id == userId && (
+        isAdmin() ||
+        (
+          isSignedIn() &&
+          isOwner(userId) &&
+          incoming().email == request.auth.token.email &&
+          incoming().role in ['DISTRIBUTOR', 'CUSTOMER'] &&
+          incoming().status == 'PENDING' &&
+          incoming().creditLimit == 0 &&
+          incoming().outstandingDebt == 0 &&
+          !('approvedAt' in incoming()) &&
+          !('approvedBy' in incoming())
+        )
+      );
+
+      allow update: if isValidId(userId) && isValidUser(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          (
+            isSignedIn() &&
+            isOwner(userId) &&
+            incoming().email == existing().email &&
+            incoming().role == existing().role &&
+            incoming().status == existing().status &&
+            incoming().creditLimit == existing().creditLimit &&
+            incoming().outstandingDebt == existing().outstandingDebt &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'fullName', 'phone', 'neighborhood', 'updatedAt'
+            ])
+          ) ||
+          (
+            isSignedIn() &&
+            isOwner(userId) &&
+            isActiveBuyerData(existing()) &&
+            incoming().email == existing().email &&
+            incoming().role == existing().role &&
+            incoming().status == existing().status &&
+            incoming().creditLimit == existing().creditLimit &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'outstandingDebt', 'lastAlertThreshold', 'lastSaleTxId', 'updatedAt'
+            ]) &&
+            'lastSaleTxId' in incoming() &&
+            isValidId(incoming().lastSaleTxId) &&
+            existsAfter(/databases/$(database)/documents/transactions/$(incoming().lastSaleTxId)) &&
+            isValidUserDebtIncrement(
+              userId,
+              getAfter(/databases/$(database)/documents/transactions/$(incoming().lastSaleTxId)).data
+            )
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /vouchers/{voucherId} {
+      allow get: if isValidId(voucherId) && (
+        isAdmin() ||
+        (isSignedIn() && ('soldToUserId' in resource.data) && resource.data.soldToUserId == request.auth.uid) ||
+        (isActiveBuyer() && resource.data.status == 'AVAILABLE')
+      );
+
+      allow list: if isAdmin() ||
+        (isSignedIn() && resource.data.soldToUserId == request.auth.uid) ||
+        (isActiveBuyer() && resource.data.status == 'AVAILABLE' && request.query.limit <= 1);
+
+      allow create: if isValidId(voucherId) && isAdmin() && isValidVoucher(incoming()) && incoming().id == voucherId;
+
+      allow update: if isValidId(voucherId) && isValidVoucher(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          (
+            isSignedIn() &&
+            existing().status == 'AVAILABLE' &&
+            incoming().username == existing().username &&
+            incoming().password == existing().password &&
+            incoming().category == existing().category &&
+            incoming().price == existing().price &&
+            incoming().profile == existing().profile &&
+            incoming().batchId == existing().batchId &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'soldToUserId', 'soldToName', 'soldAt', 'saleTransactionId', 'updatedAt'
+            ]) &&
+            incoming().status == 'SOLD' &&
+            incoming().soldToUserId == request.auth.uid &&
+            'saleTransactionId' in incoming() &&
+            isValidId(incoming().saleTransactionId) &&
+            existsAfter(/databases/$(database)/documents/transactions/$(incoming().saleTransactionId)) &&
+            isValidVoucherSaleAtomicity(
+              voucherId,
+              getAfter(/databases/$(database)/documents/transactions/$(incoming().saleTransactionId)).data,
+              get(/databases/$(database)/documents/users/$(request.auth.uid)).data,
+              getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data
+            )
+          )
+        );
+
+      allow delete: if isValidId(voucherId) && isAdmin();
+    }
+
+    match /transactions/{txId} {
+      allow get: if isValidId(txId) && (isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+
+      allow create: if isValidId(txId) && isValidTransaction(incoming()) && incoming().id == txId && (
+        isAdmin() ||
+        (
+          isSignedIn() &&
+          incoming().userId == request.auth.uid &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().type == 'SALE' &&
+          'voucherId' in incoming() &&
+          isValidId(incoming().voucherId) &&
+          isValidTxSaleAtomicity(
+            txId,
+            get(/databases/$(database)/documents/vouchers/$(incoming().voucherId)).data,
+            getAfter(/databases/$(database)/documents/vouchers/$(incoming().voucherId)).data,
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+          )
+        )
+      );
+
+      allow update, delete: if false;
+    }
+
+    match /stockSummary/{summaryId} {
+      allow get: if isValidId(summaryId) && (isAdmin() || isSignedIn());
+      allow list: if isAdmin();
+      allow create: if isValidId(summaryId) && isAdmin() && isValidStockSummary(incoming()) && incoming().id == summaryId;
+      allow update: if isValidId(summaryId) && isValidStockSummary(incoming()) && incoming().id == existing().id && (
+        isAdmin() ||
+        (
+          isActiveBuyer() &&
+          incoming().c100 <= existing().c100 &&
+          incoming().c200 <= existing().c200 &&
+          incoming().c300 <= existing().c300 &&
+          incoming().c500 <= existing().c500 &&
+          incoming().c1000 <= existing().c1000 &&
+          (incoming().c100 + incoming().c200 + incoming().c300 + incoming().c500 + incoming().c1000) ==
+            (existing().c100 + existing().c200 + existing().c300 + existing().c500 + existing().c1000) - 1
+        )
+      );
+      allow delete: if false;
+    }
+
+    match /voucherBatches/{batchId} {
+      allow get: if isValidId(batchId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(batchId) && isAdmin() && isValidVoucherBatch(incoming()) && incoming().id == batchId;
+      allow update: if isValidId(batchId) && isAdmin() && isValidVoucherBatch(incoming()) && incoming().id == existing().id;
+      allow delete: if isValidId(batchId) && isAdmin();
+    }
+
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && (isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+
+      allow create: if isValidId(notifId) && isValidNotification(incoming()) && incoming().id == notifId && (
+        isAdmin() ||
+        (
+          isSignedIn() &&
+          incoming().isRead == false &&
+          (
+            (incoming().userId == request.auth.uid && incoming().type in ['SALE_SUCCESS', 'CREDIT_80', 'CREDIT_100']) ||
+            (incoming().userId == 'ADMIN' && incoming().targetRole == 'ADMIN' && incoming().type in ['NEW_REGISTRATION', 'CREDIT_80', 'CREDIT_100', 'LOW_STOCK', 'OUT_OF_STOCK'])
+          )
+        )
+      );
+
+      allow update: if isValidId(notifId) && isValidNotification(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          (
+            isSignedIn() &&
+            resource.data.userId == request.auth.uid &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']) &&
+            incoming().isRead == true
+          )
+        );
+
+      allow delete: if isValidId(notifId) && isAdmin();
+    }
+
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && isValidAuditLog(incoming()) && incoming().id == logId && (
+        isAdmin() ||
+        (
+          isSignedIn() &&
+          incoming().actorId == request.auth.uid &&
+          incoming().action in ['USER_REGISTERED', 'VOUCHER_PURCHASED']
+        )
+      );
+      allow update, delete: if false;
+    }
+
+    match /profileMappings/{mappingId} {
+      allow get: if isValidId(mappingId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(mappingId) && isAdmin() && isValidProfileMapping(incoming()) && incoming().id == mappingId;
+      allow update: if isValidId(mappingId) && isAdmin() && isValidProfileMapping(incoming()) && incoming().id == existing().id;
+      allow delete: if isValidId(mappingId) && isAdmin();
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isSignedIn();
+      allow list: if isAdmin();
+      allow create: if isValidId(settingId) && isAdmin() && isValidSettings(incoming()) && incoming().id == settingId;
+      allow update: if isValidId(settingId) && isAdmin() && isValidSettings(incoming()) && incoming().id == existing().id;
+      allow delete: if false;
+    }
+  }
+}

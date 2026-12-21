@@ -1,8 +1,12 @@
 import { useMemo, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { Ban, CheckCircle, FileText, Search, SlidersHorizontal, Trash2, Wallet, X } from 'lucide-react';
-import { db } from '../../lib/db';
-import { deleteUserAccount, recordPayment, toggleUserSuspension, updateCreditLimit } from '../../services/domainService';
+import { useAdminUsers, useBuyerTransactions } from '../../hooks/useFirestoreData';
+import {
+  deleteUserAccount,
+  recordPayment,
+  toggleUserSuspension,
+  updateCreditLimit,
+} from '../../services/domainService';
 import { useAppStore } from '../../store/useAppStore';
 import { StatementTable } from '../../components/shared/SharedUI';
 import type { PaymentMethod, User } from '../../types/models';
@@ -18,7 +22,8 @@ import {
 
 export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' }) {
   const { currentUser, addToast } = useAppStore();
-  const users = useLiveQuery(() => db.users.where('role').equals(role).toArray(), [role]) ?? [];
+  const { users: allUsers } = useAdminUsers();
+  const users = useMemo(() => allUsers.filter((u) => u.role === role), [allUsers, role]);
 
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'ALL' | 'ACTIVE' | 'SUSPENDED' | 'NEAR_LIMIT' | 'HIGH_DEBT'>('ALL');
@@ -34,14 +39,9 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
   const [payNotes, setPayNotes] = useState('');
 
   const [statementTarget, setStatementTarget] = useState<User | null>(null);
-  const statementTxs =
-    useLiveQuery(
-      () => (statementTarget ? db.transactions.where('userId').equals(statementTarget.id).toArray() : []),
-      [statementTarget?.id],
-    ) ?? [];
+  const { transactions: statementTxs } = useBuyerTransactions(statementTarget?.id);
 
   const [deleteTarget, setDeleteTarget] = useState<User | null>(null);
-  const [deleteReason, setDeleteReason] = useState('');
   const [busy, setBusy] = useState(false);
 
   const activeUsers = useMemo(
@@ -58,6 +58,7 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
           u.fullName.toLowerCase().includes(q) ||
           u.phone.toLowerCase().includes(q) ||
           u.username.toLowerCase().includes(q) ||
+          u.email.toLowerCase().includes(q) ||
           u.neighborhood.toLowerCase().includes(q)
         );
       })
@@ -93,7 +94,16 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
     if (!currentUser || !creditTarget || busy) return;
     setBusy(true);
     try {
-      await updateCreditLimit(currentUser, creditTarget.id, Number(newLimit) || 0, limitReason);
+      const res = await updateCreditLimit({
+        admin: currentUser,
+        targetUserId: creditTarget.id,
+        newLimit: Number(newLimit) || 0,
+        reason: limitReason,
+      });
+      if (!res.ok) {
+        addToast({ type: 'error', title: res.error ?? 'تعذر تعديل السقف' });
+        return;
+      }
       addToast({ type: 'success', title: `تم تحديث السقف الائتماني لـ ${creditTarget.fullName}` });
       setCreditTarget(null);
     } catch (err) {
@@ -107,13 +117,18 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
     if (!currentUser || !payTarget || busy) return;
     setBusy(true);
     try {
-      await recordPayment(currentUser, {
-        userId: payTarget.id,
+      const res = await recordPayment({
+        admin: currentUser,
+        targetUserId: payTarget.id,
         amount: Number(payAmount) || 0,
         method: payMethod,
         receiptNumber: payReceipt,
         notes: payNotes,
       });
+      if (!res.ok) {
+        addToast({ type: 'error', title: res.error ?? 'تعذر تسجيل الدفعة' });
+        return;
+      }
       addToast({
         type: 'success',
         title: `تم تسجيل دفعة سداد ${formatYER(Number(payAmount) || 0)}`,
@@ -131,7 +146,12 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
     if (!currentUser) return;
     const suspend = u.status !== 'SUSPENDED';
     try {
-      await toggleUserSuspension(currentUser, u.id, suspend, suspend ? 'إيقاف من لوحة الإدارة' : undefined);
+      await toggleUserSuspension({
+        admin: currentUser,
+        targetUserId: u.id,
+        suspend,
+        reason: suspend ? 'إيقاف من لوحة الإدارة' : undefined,
+      });
       addToast({
         type: suspend ? 'warning' : 'success',
         title: suspend ? `تم إيقاف حساب ${u.fullName}` : `تمت إعادة تفعيل حساب ${u.fullName}`,
@@ -145,14 +165,20 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
     if (!currentUser || !deleteTarget || busy) return;
     setBusy(true);
     try {
-      await deleteUserAccount(currentUser, deleteTarget.id, deleteReason);
+      const res = await deleteUserAccount({
+        admin: currentUser,
+        targetUserId: deleteTarget.id,
+      });
+      if (!res.ok) {
+        addToast({ type: 'error', title: res.error ?? 'تعذر حذف الحساب' });
+        return;
+      }
       addToast({
         type: 'warning',
         title: `تم حذف حساب ${deleteTarget.fullName}`,
         message: 'تم تسجيل عملية الحذف في سجل التدقيق مع الاحتفاظ بالعمليات المالية السابقة.',
       });
       setDeleteTarget(null);
-      setDeleteReason('');
     } catch (err) {
       addToast({ type: 'error', title: err instanceof Error ? err.message : 'تعذر حذف الحساب' });
     } finally {
@@ -213,14 +239,13 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
         </div>
       </div>
 
-      {/* Empty State */}
       {filtered.length === 0 ? (
         <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0F1624] p-10 text-center text-sm text-slate-500 dark:text-slate-400">
           لا توجد حسابات مطابقة.
         </div>
       ) : (
         <>
-          {/* Mobile Touch Cards (< md) */}
+          {/* Mobile Touch Cards */}
           <div className="md:hidden space-y-3">
             {filtered.map((u) => {
               const avail = getAvailableCredit(u.creditLimit, u.outstandingDebt);
@@ -252,7 +277,6 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
                     </span>
                   </div>
 
-                  {/* 3 Financial Metrics */}
                   <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/60 dark:border-slate-800/70 p-2.5 text-center">
                     <div>
                       <div className="text-[10px] text-slate-500">السقف</div>
@@ -274,7 +298,6 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
                     </div>
                   </div>
 
-                  {/* Utilization Bar */}
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="text-slate-500">نسبة الاستهلاك</span>
@@ -295,7 +318,6 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
                     </div>
                   </div>
 
-                  {/* Touch Action Buttons */}
                   <div className="grid grid-cols-2 gap-2 pt-1">
                     <button
                       type="button"
@@ -326,7 +348,7 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleToggleSuspend(u)}
+                      onClick={() => void handleToggleSuspend(u)}
                       className={`min-h-[40px] inline-flex items-center justify-center gap-1 text-xs font-semibold rounded-xl border cursor-pointer ${
                         u.status === 'SUSPENDED'
                           ? 'border-emerald-300 text-emerald-600 dark:border-emerald-800 dark:text-emerald-400'
@@ -338,10 +360,7 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        setDeleteTarget(u);
-                        setDeleteReason('');
-                      }}
+                      onClick={() => setDeleteTarget(u)}
                       className="min-h-[40px] inline-flex items-center justify-center gap-1 text-xs font-semibold rounded-xl border border-red-200 text-red-600 dark:border-red-900 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -353,7 +372,7 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
             })}
           </div>
 
-          {/* Desktop Table (>= md) */}
+          {/* Desktop Table */}
           <div className="hidden md:block rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0F1624] overflow-x-auto">
             <table className="w-full text-right text-xs">
               <thead className="bg-slate-50/80 dark:bg-slate-800/50 border-b border-slate-200/80 dark:border-slate-800 text-slate-500 dark:text-slate-400">
@@ -447,7 +466,7 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleToggleSuspend(u)}
+                            onClick={() => void handleToggleSuspend(u)}
                             className={`p-2 rounded-lg border cursor-pointer ${
                               u.status === 'SUSPENDED'
                                 ? 'border-emerald-300 text-emerald-600 hover:bg-emerald-50 dark:border-emerald-800'
@@ -459,10 +478,7 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              setDeleteTarget(u);
-                              setDeleteReason('');
-                            }}
+                            onClick={() => setDeleteTarget(u)}
                             className="p-2 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 dark:border-red-900 dark:hover:bg-red-950/50 cursor-pointer"
                             title="حذف الحساب"
                           >
@@ -479,7 +495,7 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
         </>
       )}
 
-      {/* Edit Credit Limit Bottom Sheet / Modal */}
+      {/* Edit Credit Limit Modal */}
       {creditTarget && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/75 backdrop-blur-xs sm:p-4">
           <div className="w-full max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#0F1624] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-safe shadow-2xl space-y-4">
@@ -514,7 +530,7 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold mb-1.5">سبب التعديل (مطلوب)</label>
+                <label className="block text-xs font-bold mb-1.5">سبب التعديل</label>
                 <input
                   type="text"
                   value={limitReason}
@@ -535,7 +551,7 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
               <button
                 type="button"
                 disabled={busy}
-                onClick={handleSaveCreditLimit}
+                onClick={() => void handleSaveCreditLimit()}
                 className="min-h-[46px] text-xs font-bold rounded-xl bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
               >
                 حفظ السقف الجديد
@@ -545,7 +561,7 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
         </div>
       )}
 
-      {/* Record Payment Bottom Sheet / Modal */}
+      {/* Record Payment Modal */}
       {payTarget && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/75 backdrop-blur-xs sm:p-4">
           <div className="w-full max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#0F1624] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-safe shadow-2xl space-y-4">
@@ -624,7 +640,7 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
               <button
                 type="button"
                 disabled={busy}
-                onClick={handleRecordPayment}
+                onClick={() => void handleRecordPayment()}
                 className="min-h-[46px] text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
               >
                 اعتماد السداد
@@ -654,7 +670,7 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
         </div>
       )}
 
-      {/* Delete User Confirmation Bottom Sheet / Modal */}
+      {/* Delete User Confirmation Modal */}
       {deleteTarget && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/75 backdrop-blur-xs sm:p-4">
           <div className="w-full max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#0F1624] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 pb-safe shadow-2xl space-y-4">
@@ -665,24 +681,14 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
               هل أنت متأكد من حذف حساب <strong>{deleteTarget.fullName}</strong> (
-              <span className="font-mono">{deleteTarget.username}</span>)؟ لن يتمكن من تسجيل الدخول بعد الحذف، مع الاحتفاظ بالعمليات المالية السابقة في السجل.
+              <span className="font-mono">{deleteTarget.username}</span>)؟ لن يتمكن من الدخول بعد الحذف، مع الاحتفاظ بسجل العمليات المالية السابقة.
             </p>
             {deleteTarget.outstandingDebt > 0 && (
               <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 font-bold">
-                تنبيه: لا يزال على هذا الحساب مديونية قائمة قدرها{' '}
-                <span className="font-mono">{formatYER(deleteTarget.outstandingDebt)}</span>.
+                تنبيه: لا يمكن حذف الحساب لوجود مديونية قائمة قدرها{' '}
+                <span className="font-mono">{formatYER(deleteTarget.outstandingDebt)}</span>. يرجى تصفية المديونية أولاً.
               </div>
             )}
-            <div>
-              <label className="block text-xs font-bold mb-1.5">سبب الحذف (اختياري)</label>
-              <input
-                type="text"
-                value={deleteReason}
-                onChange={(e) => setDeleteReason(e.target.value)}
-                placeholder="مثال: إغلاق نقطة البيع أو تصفية الحساب"
-                className="w-full min-h-[46px] px-3.5 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-              />
-            </div>
             <div className="grid grid-cols-2 gap-2.5 pt-1">
               <button
                 type="button"
@@ -693,9 +699,9 @@ export default function AdminUsers({ role }: { role: 'DISTRIBUTOR' | 'CUSTOMER' 
               </button>
               <button
                 type="button"
-                disabled={busy}
-                onClick={handleConfirmDelete}
-                className="min-h-[46px] text-xs font-bold rounded-xl bg-red-600 hover:bg-red-500 text-white disabled:opacity-60 cursor-pointer"
+                disabled={busy || deleteTarget.outstandingDebt > 0}
+                onClick={() => void handleConfirmDelete()}
+                className="min-h-[46px] text-xs font-bold rounded-xl bg-red-600 hover:bg-red-500 text-white disabled:opacity-50 cursor-pointer"
               >
                 {busy ? 'جاري الحذف...' : 'تأكيد الحذف'}
               </button>

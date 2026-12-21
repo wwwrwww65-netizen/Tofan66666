@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { useLiveQuery } from 'dexie-react-hooks';
 import {
   AlertTriangle,
   Copy,
@@ -17,24 +16,31 @@ import {
   Wallet,
   Wifi,
 } from 'lucide-react';
-import { db } from '../../lib/db';
-import { purchaseVoucher, updateUserProfile } from '../../services/domainService';
+import {
+  useBuyerTransactions,
+  useBuyerVouchers,
+  useStockSummary,
+  useSystemSettings,
+} from '../../hooks/useFirestoreData';
+import {
+  getStockForCategory,
+  purchaseVoucher,
+  updateSelfProfile,
+} from '../../services/domainService';
 import { useAppStore } from '../../store/useAppStore';
 import {
-  DemoBanner,
   NotificationBell,
   PWAInstallButton,
   StatementTable,
   ThemeToggle,
   VoucherTicketModal,
 } from '../../components/shared/SharedUI';
-import { VOUCHER_CATEGORIES, type Transaction, type User, type Voucher, type VoucherCategory } from '../../types/models';
+import { VOUCHER_CATEGORIES, type Transaction, type Voucher, type VoucherCategory } from '../../types/models';
 import {
   buildWhatsAppVoucherUrl,
   formatDateTime,
   formatNumber,
   formatYER,
-  generateId,
   getAvailableCredit,
   getCreditUsagePercent,
   getPaymentMethodLabel,
@@ -46,46 +52,18 @@ type BuyerTab = 'overview' | 'buy' | 'vouchers' | 'purchases' | 'payments' | 'st
 
 export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOMER' }) {
   const navigate = useNavigate();
-  const { currentUser, logout, refreshCurrentUser, addToast } = useAppStore();
+  const { currentUser, logout, addToast } = useAppStore();
   const [activeTab, setActiveTab] = useState<BuyerTab>('overview');
   const [confirmCategory, setConfirmCategory] = useState<VoucherCategory | null>(null);
   const [purchasing, setPurchasing] = useState(false);
   const [ticketModal, setTicketModal] = useState<{ voucher: Voucher; tx?: Transaction } | null>(null);
   const [voucherSearch, setVoucherSearch] = useState('');
 
-  // Live data from IndexedDB
-  const liveUser = useLiveQuery(
-    () => (currentUser ? db.users.get(currentUser.id) : undefined),
-    [currentUser?.id],
-  );
-  const user: User | undefined = liveUser ?? currentUser ?? undefined;
-
-  const settings = useLiveQuery(() => db.settings.get('default'));
-  const allAvailableVouchers = useLiveQuery(() =>
-    db.vouchers.where('status').equals('AVAILABLE').toArray(),
-  );
-  const myVouchers = useLiveQuery(
-    () =>
-      user
-        ? db.vouchers
-            .where('soldToUserId')
-            .equals(user.id)
-            .toArray()
-            .then((rows) => rows.sort((a, b) => (b.soldAt ?? '').localeCompare(a.soldAt ?? '')))
-        : [],
-    [user?.id],
-  );
-  const myTransactions = useLiveQuery(
-    () =>
-      user
-        ? db.transactions
-            .where('userId')
-            .equals(user.id)
-            .toArray()
-            .then((rows) => rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt)))
-        : [],
-    [user?.id],
-  );
+  const user = currentUser ?? undefined;
+  const settings = useSystemSettings(Boolean(user));
+  const stockSummary = useStockSummary(Boolean(user));
+  const { vouchers: myVouchers } = useBuyerVouchers(user?.id);
+  const { transactions: myTransactions } = useBuyerTransactions(user?.id);
 
   // Profile form state
   const [editName, setEditName] = useState('');
@@ -101,28 +79,19 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
     setProfileInitialized(true);
   }
 
-  const stockByCategory = useMemo(() => {
-    const counts: Record<VoucherCategory, number> = { 100: 0, 200: 0, 300: 0, 500: 0, 1000: 0 };
-    for (const v of allAvailableVouchers ?? []) {
-      counts[v.category] = (counts[v.category] ?? 0) + 1;
-    }
-    return counts;
-  }, [allAvailableVouchers]);
-
   const myPurchases = useMemo(
-    () => (myTransactions ?? []).filter((t) => t.type === 'SALE'),
+    () => myTransactions.filter((t) => t.type === 'SALE'),
     [myTransactions],
   );
   const myPayments = useMemo(
-    () => (myTransactions ?? []).filter((t) => t.type === 'PAYMENT'),
+    () => myTransactions.filter((t) => t.type === 'PAYMENT'),
     [myTransactions],
   );
 
   const filteredVouchers = useMemo(() => {
     const q = voucherSearch.trim().toLowerCase();
-    const list = myVouchers ?? [];
-    if (!q) return list;
-    return list.filter(
+    if (!q) return myVouchers;
+    return myVouchers.filter(
       (v) =>
         v.username.toLowerCase().includes(q) ||
         String(v.category).includes(q) ||
@@ -134,7 +103,7 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
 
   const availableCredit = getAvailableCredit(user.creditLimit, user.outstandingDebt);
   const usagePct = getCreditUsagePercent(user.creditLimit, user.outstandingDebt);
-  const networkName = settings?.networkName ?? 'شبكة طوفان الأقصى';
+  const networkName = settings.networkName || 'شبكة طوفان الأقصى';
 
   const navItems: Array<{ id: BuyerTab; label: string; icon: React.ReactNode }> =
     mode === 'DISTRIBUTOR'
@@ -160,9 +129,19 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
     if (!confirmCategory || purchasing) return;
     setPurchasing(true);
     try {
-      const idempotencyKey = generateId('IDEMP');
-      const result = await purchaseVoucher(user, confirmCategory, idempotencyKey);
-      await refreshCurrentUser();
+      const result = await purchaseVoucher({
+        userId: user.id,
+        category: confirmCategory,
+      });
+      if (!result.ok || !result.voucher) {
+        addToast({
+          type: 'error',
+          title: 'تعذر إتمام عملية الشراء',
+          message: result.error ?? 'حدث خطأ غير متوقع.',
+        });
+        setConfirmCategory(null);
+        return;
+      }
       setConfirmCategory(null);
       setTicketModal({ voucher: result.voucher, tx: result.transaction });
       addToast({
@@ -186,12 +165,12 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
     e.preventDefault();
     setSavingProfile(true);
     try {
-      await updateUserProfile(user, user.id, {
+      await updateSelfProfile({
+        userId: user.id,
         fullName: editName,
         phone: editPhone,
         neighborhood: editNeighborhood,
       });
-      await refreshCurrentUser();
       addToast({ type: 'success', title: 'تم تحديث بيانات الحساب بنجاح' });
     } catch (err) {
       addToast({
@@ -204,9 +183,9 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
     }
   };
 
-  const handleLogout = () => {
-    logout();
-    navigate('/');
+  const handleLogout = async () => {
+    await logout();
+    navigate('/portal');
   };
 
   const handleCopyCode = (code: string) => {
@@ -245,7 +224,6 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
           </div>
         </div>
 
-        {/* 3 Clear Financial Summary Columns */}
         <div className="grid grid-cols-3 gap-3 pt-4 border-t border-white/10">
           <div>
             <div className="text-[11px] text-slate-400">رصيد السقف</div>
@@ -275,7 +253,6 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
           </div>
         </div>
 
-        {/* Integrated Credit Meter */}
         <div className="space-y-2">
           <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
             <div
@@ -313,7 +290,7 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
 
       <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3">
         {VOUCHER_CATEGORIES.map((item) => {
-          const stock = stockByCategory[item.category] ?? 0;
+          const stock = getStockForCategory(stockSummary, item.category);
           const outOfStock = stock <= 0;
           const overCredit = availableCredit < item.price;
           const disabled = outOfStock || overCredit || user.status !== 'ACTIVE';
@@ -371,8 +348,6 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F8FAFC] dark:bg-[#060A13] text-slate-900 dark:text-slate-100 pb-20 lg:pb-0">
-      <DemoBanner onResetComplete={() => navigate('/')} />
-
       {/* Compact Sticky Top Header */}
       <header className="h-14 sm:h-16 px-4 sm:px-6 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/85 dark:bg-[#0B111E]/85 backdrop-blur-md flex items-center justify-between gap-3 sticky top-0 z-30 no-print">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -395,7 +370,7 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
           <ThemeToggle />
           <button
             type="button"
-            onClick={handleLogout}
+            onClick={() => void handleLogout()}
             className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 text-xs font-semibold rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-red-50 hover:text-red-700 hover:border-red-200 dark:hover:bg-red-950/40 dark:hover:text-red-300 transition-colors cursor-pointer whitespace-nowrap"
             aria-label="تسجيل الخروج"
           >
@@ -441,7 +416,7 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
             </Link>
             <button
               type="button"
-              onClick={handleLogout}
+              onClick={() => void handleLogout()}
               className="w-full min-h-[40px] flex items-center gap-2.5 px-3.5 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-xl transition-colors cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
@@ -452,14 +427,12 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
 
         {/* Main Viewport */}
         <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto space-y-6">
-          {/* Overview Tab */}
           {activeTab === 'overview' && (
             <div className="space-y-6">
               {renderWalletHero()}
               {renderBuyGrid()}
 
-              {/* Recent Issued Vouchers Preview */}
-              {(myVouchers ?? []).length > 0 && (
+              {myVouchers.length > 0 && (
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="font-display text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
@@ -470,11 +443,11 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
                       onClick={() => setActiveTab('vouchers')}
                       className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
                     >
-                      عرض الكل ({formatNumber((myVouchers ?? []).length)})
+                      عرض الكل ({formatNumber(myVouchers.length)})
                     </button>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {(myVouchers ?? []).slice(0, 4).map((v) => (
+                    {myVouchers.slice(0, 4).map((v) => (
                       <div
                         key={v.id}
                         className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0F1624] p-4 flex items-center justify-between gap-3"
@@ -519,7 +492,6 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
             </div>
           )}
 
-          {/* Buy Tab */}
           {activeTab === 'buy' && (
             <div className="space-y-6">
               {renderWalletHero()}
@@ -527,7 +499,6 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
             </div>
           )}
 
-          {/* Vouchers Tab */}
           {activeTab === 'vouchers' && (
             <div className="space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -621,7 +592,6 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
             </div>
           )}
 
-          {/* Purchases Tab */}
           {activeTab === 'purchases' && (
             <div className="space-y-4">
               <div>
@@ -636,7 +606,6 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
                   <div className="p-8 text-center text-sm text-slate-500">لا توجد مشتريات بعد.</div>
                 ) : (
                   <>
-                    {/* Mobile list */}
                     <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
                       {myPurchases.map((tx) => (
                         <div key={tx.id} className="p-4 flex items-center justify-between gap-3">
@@ -663,7 +632,6 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
                       ))}
                     </div>
 
-                    {/* Desktop table */}
                     <div className="hidden md:block overflow-x-auto">
                       <table className="w-full text-right text-xs">
                         <thead className="bg-slate-50 dark:bg-slate-900/70 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
@@ -700,7 +668,6 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
             </div>
           )}
 
-          {/* Payments Tab */}
           {activeTab === 'payments' && (
             <div className="space-y-4">
               <div>
@@ -773,12 +740,10 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
             </div>
           )}
 
-          {/* Account Statement Tab */}
           {activeTab === 'statement' && (
-            <StatementTable user={user} transactions={myTransactions ?? []} />
+            <StatementTable user={user} transactions={myTransactions} />
           )}
 
-          {/* Profile Tab */}
           {activeTab === 'profile' && (
             <div className="max-w-2xl space-y-5">
               <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0F1624] p-5 space-y-4">
@@ -787,8 +752,8 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
                 </h2>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 text-xs">
                   <div>
-                    <div className="text-slate-500">اسم المستخدم</div>
-                    <div className="font-mono font-bold mt-1" dir="ltr">{user.username}</div>
+                    <div className="text-slate-500">البريد الإلكتروني</div>
+                    <div className="font-mono font-bold mt-1 truncate" dir="ltr">{user.email}</div>
                   </div>
                   <div>
                     <div className="text-slate-500">نوع الحساب</div>
@@ -877,7 +842,7 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
         </main>
       </div>
 
-      {/* Ergonomic Mobile Bottom Tab Bar */}
+      {/* Mobile Bottom Tab Bar */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/90 dark:bg-[#0B111E]/90 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800/80 pb-safe no-print">
         <div className="grid grid-cols-5 h-16 items-center px-1">
           {[
@@ -906,7 +871,7 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
         </div>
       </nav>
 
-      {/* Purchase Confirmation Modal (Bottom Sheet on Mobile) */}
+      {/* Purchase Confirmation Modal */}
       {confirmCategory && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/75 backdrop-blur-xs sm:p-4">
           <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#0F1624] border-t sm:border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-5 pb-safe">
@@ -938,36 +903,36 @@ export default function BuyerDashboard({ mode }: { mode: 'DISTRIBUTOR' | 'CUSTOM
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">المتاح بعد الشراء</span>
+                <span className="text-slate-500">الرصيد المتاح بعد الشراء</span>
                 <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
                   {formatYER(Math.max(0, availableCredit - confirmCategory))}
                 </span>
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 disabled={purchasing}
                 onClick={() => setConfirmCategory(null)}
-                className="min-h-[48px] text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                className="min-h-[46px] text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               >
                 إلغاء
               </button>
               <button
                 type="button"
                 disabled={purchasing}
-                onClick={handleConfirmPurchase}
-                className="col-span-2 min-h-[48px] text-sm font-bold rounded-xl bg-blue-700 hover:bg-blue-600 text-white disabled:opacity-60 cursor-pointer active:scale-[0.98]"
+                onClick={() => void handleConfirmPurchase()}
+                className="min-h-[46px] text-xs font-bold rounded-xl bg-blue-700 hover:bg-blue-600 text-white disabled:opacity-60 cursor-pointer active:scale-[0.98]"
               >
-                {purchasing ? 'جاري إصدار الكرت...' : 'تأكيد وإصدار الكرت'}
+                {purchasing ? 'جاري الإصدار...' : 'تأكيد الشراء الآن'}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Issued Voucher Thermal Ticket Modal */}
+      {/* Thermal Ticket Print & WhatsApp Modal */}
       {ticketModal && (
         <VoucherTicketModal
           voucher={ticketModal.voucher}

@@ -1,0 +1,267 @@
+{
+  "entities": {
+    "Admin": {
+      "title": "Admin",
+      "description": "Authorized system administrator linked to a Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID" },
+        "email": { "type": "string", "format": "email", "description": "Administrator email" },
+        "fullName": { "type": "string", "description": "Administrator display name" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Creation timestamp" }
+      },
+      "required": ["uid", "email", "fullName", "createdAt"]
+    },
+    "User": {
+      "title": "User",
+      "description": "Registered distributor, customer, or administrator account with credit ledger balances.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Firebase Auth UID" },
+        "email": { "type": "string", "format": "email", "description": "Verified Google account email" },
+        "fullName": { "type": "string", "description": "Full display name" },
+        "phone": { "type": "string", "description": "Contact phone number" },
+        "neighborhood": { "type": "string", "description": "Neighborhood or area" },
+        "username": { "type": "string", "description": "Short handle or MikroTik username reference" },
+        "role": { "type": "string", "enum": ["ADMIN", "DISTRIBUTOR", "CUSTOMER"] },
+        "status": { "type": "string", "enum": ["PENDING", "ACTIVE", "REJECTED", "SUSPENDED"] },
+        "creditLimit": { "type": "integer", "description": "Maximum allowed credit in YER" },
+        "outstandingDebt": { "type": "integer", "description": "Current unpaid balance in YER" },
+        "lastAlertThreshold": { "type": "integer", "description": "Last triggered credit alert percentage (0, 80, or 100)" },
+        "lastSaleTxId": { "type": "string", "description": "Transaction ID of the most recent voucher purchase" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "approvedAt": { "type": "string", "format": "date-time" },
+        "approvedBy": { "type": "string" },
+        "rejectedReason": { "type": "string" },
+        "suspendedReason": { "type": "string" },
+        "notes": { "type": "string" }
+      },
+      "required": [
+        "id",
+        "email",
+        "fullName",
+        "phone",
+        "neighborhood",
+        "username",
+        "role",
+        "status",
+        "creditLimit",
+        "outstandingDebt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Voucher": {
+      "title": "Voucher",
+      "description": "MikroTik hotspot voucher card with 10+ digit username code and no password.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "username": { "type": "string", "description": "Card numeric code (10+ digits)" },
+        "password": { "type": "string", "description": "Optional password (empty string for passwordless cards)" },
+        "category": { "type": "integer", "enum": [100, 200, 300, 500, 1000] },
+        "price": { "type": "integer", "enum": [100, 200, 300, 500, 1000] },
+        "profile": { "type": "string" },
+        "batchId": { "type": "string" },
+        "status": { "type": "string", "enum": ["AVAILABLE", "RESERVED", "SOLD", "REDEEMED", "EXPIRED", "VOID"] },
+        "soldToUserId": { "type": "string" },
+        "soldToName": { "type": "string" },
+        "soldAt": { "type": "string", "format": "date-time" },
+        "saleTransactionId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "username", "password", "category", "price", "profile", "batchId", "status", "createdAt", "updatedAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Immutable financial ledger record for voucher sales, payments, and credit limit adjustments.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "userRole": { "type": "string", "enum": ["ADMIN", "DISTRIBUTOR", "CUSTOMER"] },
+        "type": { "type": "string", "enum": ["SALE", "PAYMENT", "CREDIT_LIMIT_CHANGE", "ADJUSTMENT", "REFUND", "VOID"] },
+        "amount": { "type": "integer" },
+        "referenceId": { "type": "string" },
+        "voucherId": { "type": "string" },
+        "voucherUsername": { "type": "string" },
+        "voucherCategory": { "type": "integer", "enum": [100, 200, 300, 500, 1000] },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "TRANSFER", "OTHER"] },
+        "receiptNumber": { "type": "string" },
+        "description": { "type": "string" },
+        "debtBefore": { "type": "integer" },
+        "debtAfter": { "type": "integer" },
+        "creditLimitBefore": { "type": "integer" },
+        "creditLimitAfter": { "type": "integer" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "idempotencyKey": { "type": "string" }
+      },
+      "required": ["id", "userId", "userName", "userRole", "type", "amount", "description", "debtBefore", "debtAfter", "createdBy", "createdAt"]
+    },
+    "StockSummary": {
+      "title": "StockSummary",
+      "description": "Compact aggregate counter document tracking available vouchers per category in 1 read.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "c100": { "type": "integer" },
+        "c200": { "type": "integer" },
+        "c300": { "type": "integer" },
+        "c500": { "type": "integer" },
+        "c1000": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "c100", "c200", "c300", "c500", "c1000", "updatedAt"]
+    },
+    "VoucherBatch": {
+      "title": "VoucherBatch",
+      "description": "Import batch metadata for uploaded MikroTik User Manager voucher CSV/Excel files.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "fileName": { "type": "string" },
+        "totalRecords": { "type": "integer" },
+        "importedRecords": { "type": "integer" },
+        "duplicateRecords": { "type": "integer" },
+        "invalidRecords": { "type": "integer" },
+        "unclassifiedRecords": { "type": "integer" },
+        "importedAt": { "type": "string", "format": "date-time" },
+        "importedBy": { "type": "string" }
+      },
+      "required": ["id", "fileName", "totalRecords", "importedRecords", "duplicateRecords", "invalidRecords", "unclassifiedRecords", "importedAt", "importedBy"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "System or account alert delivered to a specific user or to administrators.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string", "description": "Target user UID or ADMIN" },
+        "targetRole": { "type": "string", "enum": ["ADMIN", "DISTRIBUTOR", "CUSTOMER"] },
+        "type": { "type": "string", "enum": ["CREDIT_80", "CREDIT_100", "NEW_REGISTRATION", "ACCOUNT_APPROVED", "ACCOUNT_REJECTED", "ACCOUNT_SUSPENDED", "LOW_STOCK", "OUT_OF_STOCK", "SALE_SUCCESS", "PAYMENT_RECORDED", "SYSTEM"] },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "targetRole", "type", "title", "message", "isRead", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable operational audit event log.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "actorId": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorRole": { "type": "string", "enum": ["ADMIN", "DISTRIBUTOR", "CUSTOMER"] },
+        "action": { "type": "string" },
+        "targetType": { "type": "string", "enum": ["USER", "VOUCHER", "BATCH", "TRANSACTION", "SETTINGS"] },
+        "targetId": { "type": "string" },
+        "previousValue": { "type": "string" },
+        "newValue": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorId", "actorName", "actorRole", "action", "targetType", "targetId", "details", "createdAt"]
+    },
+    "ProfileMapping": {
+      "title": "ProfileMapping",
+      "description": "Mapping between MikroTik User Manager profile names and voucher price categories.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "profileName": { "type": "string" },
+        "category": { "type": "integer", "enum": [100, 200, 300, 500, 1000] }
+      },
+      "required": ["id", "profileName", "category"]
+    },
+    "SystemSettings": {
+      "title": "SystemSettings",
+      "description": "Global network configuration, credit defaults, and operational toggles.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "networkName": { "type": "string" },
+        "supportPhone": { "type": "string" },
+        "currency": { "type": "string" },
+        "timezone": { "type": "string" },
+        "enableDistributorSales": { "type": "boolean" },
+        "enableCustomerSales": { "type": "boolean" },
+        "defaultDistributorCreditLimit": { "type": "integer" },
+        "defaultCustomerCreditLimit": { "type": "integer" },
+        "creditWarningThresholdPercent": { "type": "integer" },
+        "lowStockThreshold": { "type": "integer" },
+        "showVoucherPasswordByDefault": { "type": "boolean" },
+        "enable80Alert": { "type": "boolean" },
+        "enableStockAlerts": { "type": "boolean" },
+        "enableRegistrationAlerts": { "type": "boolean" },
+        "version": { "type": "string" }
+      },
+      "required": [
+        "id",
+        "networkName",
+        "supportPhone",
+        "currency",
+        "timezone",
+        "enableDistributorSales",
+        "enableCustomerSales",
+        "defaultDistributorCreditLimit",
+        "defaultCustomerCreditLimit",
+        "creditWarningThresholdPercent",
+        "lowStockThreshold",
+        "showVoucherPasswordByDefault",
+        "enable80Alert",
+        "enableStockAlerts",
+        "enableRegistrationAlerts",
+        "version"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Registry of administrator UIDs."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "User profiles and credit balances, strictly isolated per owner or admin."
+    },
+    "/vouchers/{voucherId}": {
+      "schema": { "$ref": "#/entities/Voucher" },
+      "description": "MikroTik hotspot voucher inventory and sold voucher ownership records."
+    },
+    "/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Immutable financial transaction ledger."
+    },
+    "/stockSummary/{summaryId}": {
+      "schema": { "$ref": "#/entities/StockSummary" },
+      "description": "Aggregate available voucher counts per category."
+    },
+    "/voucherBatches/{batchId}": {
+      "schema": { "$ref": "#/entities/VoucherBatch" },
+      "description": "Import batch history (admin only)."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "User-scoped and admin-scoped operational notifications."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable operational audit logs."
+    },
+    "/profileMappings/{mappingId}": {
+      "schema": { "$ref": "#/entities/ProfileMapping" },
+      "description": "MikroTik profile name to category mappings (admin only)."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SystemSettings" },
+      "description": "System configuration document (default)."
+    }
+  }
+}
